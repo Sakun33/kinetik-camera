@@ -107,6 +107,24 @@ class _IoFileStore implements FileStore {
   }
 
   @override
+  Future<String> persistFileFromPath(String sourcePath, String targetRelativePath) async {
+    if (sourcePath.isEmpty || sourcePath.startsWith('mem://')) return sourcePath;
+    final src = File(sourcePath);
+    if (!await src.exists()) return sourcePath;
+    final destPath = await _resolve(targetRelativePath);
+    if (src.path == destPath) return destPath;
+    try {
+      await src.copy(destPath);
+      try {
+        await src.delete();
+      } catch (_) {}
+      return destPath;
+    } catch (_) {
+      return sourcePath;
+    }
+  }
+
+  @override
   ImageProvider? imageProviderForPath(String path) {
     final cached = _memCache[path];
     if (cached != null) return MemoryImage(cached);

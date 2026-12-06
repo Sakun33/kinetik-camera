@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -30,6 +31,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     'motion': _PermStatus.unknown,
   };
 
+  bool get _isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
   @override
   void initState() {
     super.initState();
@@ -40,7 +43,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     await _checkSingle('camera', Permission.camera);
     await _checkSingle('microphone', Permission.microphone);
     await _checkSingle('photos', Permission.photos);
-    await _checkSingle('motion', Permission.sensors);
+    if (_isIOS) {
+      if (mounted) {
+        setState(() {
+          _permStatus['motion'] = _PermStatus.granted;
+        });
+      }
+    } else {
+      await _checkSingle('motion', Permission.sensors);
+    }
   }
 
   Future<void> _checkSingle(String key, Permission permission) async {
@@ -82,7 +93,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       await _requestSingle('camera', Permission.camera);
       await _requestSingle('microphone', Permission.microphone);
       await _requestSingle('photos', Permission.photos);
-      await _requestSingle('motion', Permission.sensors);
+      if (!_isIOS) {
+        await _requestSingle('motion', Permission.sensors);
+      }
     } finally {
       if (mounted) {
         setState(() => _requestingAll = false);
@@ -431,7 +444,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           subtitle: 'Accelerometer tilt lighting & dual-axis horizon level',
           status: _permStatus['motion'] ?? _PermStatus.unknown,
           accent: accent,
-          onTap: () => _requestSingle('motion', Permission.sensors),
+          onTap: _isIOS
+              ? () => widget.controller.audioHaptics.playSwitch(true)
+              : () => _requestSingle('motion', Permission.sensors),
         ),
         const SizedBox(height: 16),
         OutlinedButton.icon(

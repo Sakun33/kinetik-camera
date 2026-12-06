@@ -12,5 +12,6 @@ abstract class FileStore {
   Future<String?> readText(String path);
   Future<void> deleteFile(String path);
   Future<bool> exists(String path);
+  Future<String> persistFileFromPath(String sourcePath, String targetRelativePath);
   ImageProvider? imageProviderForPath(String path);
 }

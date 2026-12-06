@@ -7,14 +7,37 @@ final class CameraAudioPool {
     private var lastTickIdx = 0
     private var lastShutterIdx = 0
     private var currentRespectMute: Bool = true
+    private var isRecordingActive: Bool = false
+    private let stateLock = NSLock()
 
     init(registrar: FlutterPluginRegistrar) {
         preloadSounds(registrar: registrar)
         configureAudioSession(respectMute: true)
     }
 
+    func setRecordingActive(_ active: Bool) {
+        stateLock.lock()
+        let wasActive = isRecordingActive
+        isRecordingActive = active
+        let respectMute = currentRespectMute
+        stateLock.unlock()
+
+        if wasActive && !active {
+            configureAudioSession(respectMute: respectMute)
+        }
+    }
+
     private func configureAudioSession(respectMute: Bool) {
+        stateLock.lock()
         currentRespectMute = respectMute
+        let recording = isRecordingActive
+        stateLock.unlock()
+
+        // Avoid overwriting AVCaptureSession's .playAndRecord session while recording video.
+        if recording {
+            return
+        }
+
         let session = AVAudioSession.sharedInstance()
         do {
             let category: AVAudioSession.Category = respectMute ? .ambient : .playback
@@ -60,12 +83,18 @@ final class CameraAudioPool {
     }
 
     func play(category: String, respectMute: Bool, volume: Float = 0.85) {
-        if respectMute != currentRespectMute {
+        stateLock.lock()
+        let needsReconfig = (respectMute != currentRespectMute)
+        let list = playersByCategory[category]
+        stateLock.unlock()
+
+        if needsReconfig {
             configureAudioSession(respectMute: respectMute)
         }
-        guard let list = playersByCategory[category], !list.isEmpty else { return }
+        guard let list = list, !list.isEmpty else { return }
 
         let idx: Int
+        stateLock.lock()
         switch category {
         case "dial_tick":
             lastTickIdx = (lastTickIdx + 1 + Int.random(in: 0...1)) % list.count
@@ -76,6 +105,7 @@ final class CameraAudioPool {
         default:
             idx = Int.random(in: 0..<list.count)
         }
+        stateLock.unlock()
 
         let player = list[idx]
         player.currentTime = 0

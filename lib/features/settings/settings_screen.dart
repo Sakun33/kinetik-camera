@@ -203,15 +203,6 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Geotag EXIF Location',
-                    subtitle:
-                        'Embed GPS coordinates in saved photo EXIF metadata',
-                    value: s.geotagPhotos,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(geotagPhotos: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
                     title: 'Embed Film Recipe EXIF Tag',
                     subtitle:
                         'Store active Style, EV, and Grain recipe in JPEG EXIF UserComment',

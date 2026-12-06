@@ -15,6 +15,7 @@ final class ProCameraPlugin: NSObject,
 {
     private let textureRegistry: FlutterTextureRegistry
     private let audioPool: CameraAudioPool
+    private let stateLock = NSLock()
     private var textureId: Int64 = -1
     private var eventSink: FlutterEventSink?
 
@@ -48,12 +49,13 @@ final class ProCameraPlugin: NSObject,
     private var manualFocusNormalized: Float = 0.75
     private var flashMode: String = "off"
     private var currentZoom: CGFloat = 1.0
+    private var baselineExposureProduct: Double?
 
     // Telemetry state
     private var frameCounter: Int = 0
     private var lastSceneLuma: Double = 0.45
 
-    // Capture callbacks
+    // Capture callbacks (serialized on sessionQueue)
     private var pendingPhotoResult: FlutterResult?
     private var capturedPhotoPaths: [String] = []
     private var capturedRawPaths: [String] = []
@@ -62,8 +64,10 @@ final class ProCameraPlugin: NSObject,
     private var receivedRawCount: Int = 0
     private var expectRawCapture: Bool = false
 
-    // Video recording
+    // Video recording (serialized on sessionQueue except videoStartDate/isRecordingAudio read on timer)
     private var videoStartDate: Date?
+    private var isRecordingAudio: Bool = false
+    private var pendingVideoStartResult: FlutterResult?
     private var videoFinishResult: FlutterResult?
     private var audioMeterTimer: Timer?
 
@@ -100,11 +104,19 @@ final class ProCameraPlugin: NSObject,
 
     private func setupVolumeObserver() {
         let session = AVAudioSession.sharedInstance()
+        stateLock.lock()
         lastVolume = session.outputVolume
+        stateLock.unlock()
         volumeObserver = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
-            guard let self = self, self.isVolumeShutterEnabled else { return }
-            if let newVal = change.newValue, abs(newVal - self.lastVolume) > 0.001 {
-                self.lastVolume = newVal
+            guard let self = self, let newVal = change.newValue else { return }
+            self.stateLock.lock()
+            let enabled = self.isVolumeShutterEnabled
+            let prev = self.lastVolume
+            let shouldEmit = enabled && abs(newVal - prev) > 0.001
+            self.lastVolume = newVal
+            self.stateLock.unlock()
+
+            if shouldEmit {
                 DispatchQueue.main.async {
                     self.eventSink?(["type": "volumeShutter"])
                 }
@@ -143,12 +155,27 @@ final class ProCameraPlugin: NSObject,
             initializeCamera(requestedLensId: lensId, result: result)
 
         case "dispose":
+            bufferLock.lock()
+            latestPixelBuffer = nil
+            bufferLock.unlock()
+            audioPool.setRecordingActive(false)
             sessionQueue.async { [weak self] in
                 guard let self = self else { return }
                 if self.session.isRunning {
                     self.session.stopRunning()
                 }
-                DispatchQueue.main.async { result(nil) }
+                DispatchQueue.main.async {
+                    self.audioMeterTimer?.invalidate()
+                    self.audioMeterTimer = nil
+                    self.stateLock.lock()
+                    let tid = self.textureId
+                    self.textureId = -1
+                    self.stateLock.unlock()
+                    if tid >= 0 {
+                        self.textureRegistry.unregisterTexture(tid)
+                    }
+                    result(nil)
+                }
             }
 
         case "switchLens":
@@ -159,44 +186,60 @@ final class ProCameraPlugin: NSObject,
             switchCamera(lensId: lensId, result: result)
 
         case "setExposureMode":
-            exposureMode = (args?["mode"] as? String) ?? "auto"
+            let nextMode = (args?["mode"] as? String) ?? "auto"
+            stateLock.lock()
+            let prevMode = exposureMode
+            exposureMode = nextMode
+            if nextMode != prevMode || nextMode == "auto" || nextMode == "manual" {
+                baselineExposureProduct = nil
+            }
             if let ev = args?["ev"] as? Double { evBias = Float(ev) }
             if let iso = args?["iso"] as? Int { manualIso = Float(iso) }
             if let ns = args?["shutterNs"] as? NSNumber { manualShutterNs = ns.int64Value }
+            stateLock.unlock()
             sessionQueue.async { [weak self] in
                 self?.applyDeviceControls()
             }
             result(nil)
 
         case "setWhiteBalance":
+            stateLock.lock()
             wbAuto = (args?["auto"] as? Bool) ?? true
             if let k = args?["kelvin"] as? Int { wbKelvin = Float(k) }
             if let t = args?["tint"] as? Double { wbTint = Float(t) }
+            stateLock.unlock()
             sessionQueue.async { [weak self] in
                 self?.applyDeviceControls()
             }
             result(nil)
 
         case "setFocus":
-            focusAuto = (args?["auto"] as? Bool) ?? true
+            let nextAuto = (args?["auto"] as? Bool) ?? true
+            stateLock.lock()
+            focusAuto = nextAuto
             if let dist = args?["distanceNormalized"] as? Double {
                 manualFocusNormalized = Float(dist)
             }
+            stateLock.unlock()
             let tapX = args?["tapX"] as? Double
             let tapY = args?["tapY"] as? Double
             sessionQueue.async { [weak self] in
-                if let self = self {
-                    if self.focusAuto, let x = tapX, let y = tapY {
-                        self.triggerTapFocus(x: x, y: y)
-                    } else {
-                        self.applyDeviceControls()
-                    }
+                guard let self = self else { return }
+                self.stateLock.lock()
+                let isAuto = self.focusAuto
+                self.stateLock.unlock()
+                if isAuto, let x = tapX, let y = tapY {
+                    self.triggerTapFocus(x: x, y: y)
+                } else {
+                    self.applyDeviceControls()
                 }
             }
             result(nil)
 
         case "setFlashMode":
+            stateLock.lock()
             flashMode = (args?["mode"] as? String) ?? "off"
+            stateLock.unlock()
             sessionQueue.async { [weak self] in
                 self?.applyDeviceControls()
             }
@@ -204,7 +247,9 @@ final class ProCameraPlugin: NSObject,
 
         case "setZoom":
             if let z = args?["zoom"] as? Double {
+                stateLock.lock()
                 currentZoom = CGFloat(z)
+                stateLock.unlock()
             }
             sessionQueue.async { [weak self] in
                 self?.applyDeviceControls()
@@ -234,7 +279,10 @@ final class ProCameraPlugin: NSObject,
             result(nil)
 
         case "setVolumeShutterEnabled":
-            isVolumeShutterEnabled = (args?["enabled"] as? Bool) ?? true
+            let enabled = (args?["enabled"] as? Bool) ?? true
+            stateLock.lock()
+            isVolumeShutterEnabled = enabled
+            stateLock.unlock()
             result(nil)
 
         case "setKeepScreenAwake":
@@ -254,15 +302,17 @@ final class ProCameraPlugin: NSObject,
     private func initializeCamera(requestedLensId: String?, result: @escaping FlutterResult) {
         let auth = AVCaptureDevice.authorizationStatus(for: .video)
         if auth == .denied || auth == .restricted {
-            result(FlutterError(code: "PERMISSION_DENIED", message: "Camera permission denied", details: nil))
+            DispatchQueue.main.async {
+                result(FlutterError(code: "PERMISSION_DENIED", message: "Camera permission denied", details: nil))
+            }
             return
         }
         if auth == .notDetermined {
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
-                if granted {
-                    self?.initializeCamera(requestedLensId: requestedLensId, result: result)
-                } else {
-                    DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    if granted {
+                        self?.initializeCamera(requestedLensId: requestedLensId, result: result)
+                    } else {
                         result(FlutterError(code: "PERMISSION_DENIED", message: "Camera permission denied", details: nil))
                     }
                 }
@@ -270,29 +320,48 @@ final class ProCameraPlugin: NSObject,
             return
         }
 
-        if textureId < 0 {
-            textureId = textureRegistry.register(self)
+        let ensureTextureAndStart = { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let needsRegister = (self.textureId < 0)
+            self.stateLock.unlock()
+            if needsRegister {
+                let newId = self.textureRegistry.register(self)
+                self.stateLock.lock()
+                if self.textureId < 0 {
+                    self.textureId = newId
+                } else {
+                    self.textureRegistry.unregisterTexture(newId)
+                }
+                self.stateLock.unlock()
+            }
+
+            self.sessionQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.discoverLenses()
+                guard !self.discoveredLenses.isEmpty else {
+                    DispatchQueue.main.async {
+                        result(FlutterError(code: "NO_CAMERA", message: "No cameras found", details: nil))
+                    }
+                    return
+                }
+
+                if let req = requestedLensId, self.devicesById[req] != nil {
+                    self.currentLensId = req
+                } else {
+                    self.currentLensId = (self.discoveredLenses.first {
+                        ($0["facing"] as? String) == "back" && ($0["role"] as? String) == "wide"
+                    }?["id"] as? String) ?? (self.discoveredLenses.first?["id"] as? String ?? "")
+                }
+
+                self.configureSession(for: self.currentLensId, result: result)
+            }
         }
 
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.discoverLenses()
-            guard !self.discoveredLenses.isEmpty else {
-                DispatchQueue.main.async {
-                    result(FlutterError(code: "NO_CAMERA", message: "No cameras found", details: nil))
-                }
-                return
-            }
-
-            if let req = requestedLensId, self.devicesById[req] != nil {
-                self.currentLensId = req
-            } else {
-                self.currentLensId = (self.discoveredLenses.first {
-                    ($0["facing"] as? String) == "back" && ($0["role"] as? String) == "wide"
-                }?["id"] as? String) ?? (self.discoveredLenses.first?["id"] as? String ?? "")
-            }
-
-            self.configureSession(for: self.currentLensId, result: result)
+        if Thread.isMainThread {
+            ensureTextureAndStart()
+        } else {
+            DispatchQueue.main.async(execute: ensureTextureAndStart)
         }
     }
 
@@ -374,6 +443,22 @@ final class ProCameraPlugin: NSObject,
         }
     }
 
+    private func configureVideoConnection(_ connection: AVCaptureConnection?, mirror: Bool = false) {
+        guard let conn = connection else { return }
+        if #available(iOS 17.0, *) {
+            if conn.isVideoRotationAngleSupported(90) {
+                conn.videoRotationAngle = 90
+            }
+        } else {
+            if conn.isVideoOrientationSupported {
+                conn.videoOrientation = .portrait
+            }
+        }
+        if conn.isVideoMirroringSupported {
+            conn.isVideoMirrored = mirror
+        }
+    }
+
     private func configureSession(for lensId: String, result: @escaping FlutterResult) {
         guard let device = devicesById[lensId] else {
             DispatchQueue.main.async {
@@ -383,7 +468,9 @@ final class ProCameraPlugin: NSObject,
         }
 
         session.beginConfiguration()
-        session.sessionPreset = .photo
+        if session.canSetSessionPreset(.photo) {
+            session.sessionPreset = .photo
+        }
 
         if let existingInput = videoInput {
             session.removeInput(existingInput)
@@ -394,7 +481,10 @@ final class ProCameraPlugin: NSObject,
             if session.canAddInput(input) {
                 session.addInput(input)
                 videoInput = input
+                stateLock.lock()
                 videoDevice = device
+                baselineExposureProduct = nil
+                stateLock.unlock()
             }
         } catch {
             session.commitConfiguration()
@@ -412,15 +502,6 @@ final class ProCameraPlugin: NSObject,
             videoOutput.setSampleBufferDelegate(self, queue: videoOutputQueue)
             if session.canAddOutput(videoOutput) {
                 session.addOutput(videoOutput)
-            }
-        }
-
-        if let conn = videoOutput.connection(with: .video) {
-            if conn.isVideoOrientationSupported {
-                conn.videoOrientation = .portrait
-            }
-            if conn.isVideoMirroringSupported {
-                conn.isVideoMirrored = (device.position == .front)
             }
         }
 
@@ -442,6 +523,10 @@ final class ProCameraPlugin: NSObject,
             }
         }
 
+        configureVideoConnection(videoOutput.connection(with: .video), mirror: false)
+        configureVideoConnection(photoOutput.connection(with: .video), mirror: false)
+        configureVideoConnection(movieOutput.connection(with: .video), mirror: false)
+
         session.commitConfiguration()
         if !session.isRunning {
             session.startRunning()
@@ -454,8 +539,12 @@ final class ProCameraPlugin: NSObject,
         let expMaxNs = Int64(CMTimeGetSeconds(device.activeFormat.maxExposureDuration) * 1_000_000_000)
         let supportsRaw = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
 
+        stateLock.lock()
+        let tid = textureId
+        stateLock.unlock()
+
         let payload: [String: Any] = [
-            "textureId": textureId,
+            "textureId": tid,
             "previewWidth": 1080,
             "previewHeight": 1440,
             "activeLensId": currentLensId,
@@ -475,8 +564,34 @@ final class ProCameraPlugin: NSObject,
 
     // MARK: - Device Controls
 
+    private func clampedExposureDuration(seconds: Double, for format: AVCaptureDevice.Format) -> CMTime {
+        let minDur = format.minExposureDuration
+        let maxDur = format.maxExposureDuration
+        let minSec = CMTimeGetSeconds(minDur)
+        let maxSec = CMTimeGetSeconds(maxDur)
+        let clampedSec = min(maxSec, max(minSec, seconds))
+        let raw = CMTimeMakeWithSeconds(clampedSec, preferredTimescale: 1_000_000_000)
+        return CMTimeMinimum(maxDur, CMTimeMaximum(minDur, raw))
+    }
+
     private func applyDeviceControls() {
-        guard let device = videoDevice else { return }
+        stateLock.lock()
+        let device = videoDevice
+        let mode = exposureMode
+        let ev = evBias
+        let targetIso = manualIso
+        let targetShutterNs = manualShutterNs
+        let existingBaseline = baselineExposureProduct
+        let isWbAuto = wbAuto
+        let targetKelvin = wbKelvin
+        let targetTint = wbTint
+        let isFocusAuto = focusAuto
+        let targetFocusPos = manualFocusNormalized
+        let targetFlashMode = flashMode
+        let targetZoom = currentZoom
+        stateLock.unlock()
+
+        guard let device = device else { return }
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
@@ -486,51 +601,75 @@ final class ProCameraPlugin: NSObject,
             let minSec = CMTimeGetSeconds(device.activeFormat.minExposureDuration)
             let maxSec = CMTimeGetSeconds(device.activeFormat.maxExposureDuration)
 
-            switch exposureMode {
+            switch mode {
             case "auto":
                 if device.isExposureModeSupported(.continuousAutoExposure) {
                     device.exposureMode = .continuousAutoExposure
                 }
-                let clampedBias = min(device.maxExposureTargetBias, max(device.minExposureTargetBias, evBias))
+                let clampedBias = min(device.maxExposureTargetBias, max(device.minExposureTargetBias, ev))
                 device.setExposureTargetBias(clampedBias)
 
             case "manual":
-                let iso = min(maxIso, max(minIso, manualIso))
-                let sec = min(maxSec, max(minSec, Double(manualShutterNs) / 1_000_000_000.0))
-                let duration = CMTimeMakeWithSeconds(sec, preferredTimescale: 1_000_000_000)
-                device.setExposureModeCustom(duration: duration, iso: iso)
+                if device.isExposureModeSupported(.custom) {
+                    let iso = min(maxIso, max(minIso, targetIso))
+                    let duration = clampedExposureDuration(
+                        seconds: Double(targetShutterNs) / 1_000_000_000.0,
+                        for: device.activeFormat
+                    )
+                    device.setExposureModeCustom(duration: duration, iso: iso)
+                }
 
             case "shutterPriority":
-                let sec = min(maxSec, max(minSec, Double(manualShutterNs) / 1_000_000_000.0))
-                let currentProduct = Double(device.iso) * CMTimeGetSeconds(device.exposureDuration) * pow(2.0, Double(evBias))
-                let targetIso = Float(currentProduct / max(0.00001, sec))
-                let clampedIso = min(maxIso, max(minIso, targetIso))
-                manualIso = clampedIso
-                let duration = CMTimeMakeWithSeconds(sec, preferredTimescale: 1_000_000_000)
-                device.setExposureModeCustom(duration: duration, iso: clampedIso)
+                if device.isExposureModeSupported(.custom) {
+                    let baseline = existingBaseline ?? max(1e-4, Double(device.iso) * CMTimeGetSeconds(device.exposureDuration))
+                    if existingBaseline == nil {
+                        stateLock.lock()
+                        baselineExposureProduct = baseline
+                        stateLock.unlock()
+                    }
+                    let sec = min(maxSec, max(minSec, Double(targetShutterNs) / 1_000_000_000.0))
+                    let currentProduct = baseline * pow(2.0, Double(ev))
+                    let computedIso = Float(currentProduct / max(0.00001, sec))
+                    let clampedIso = min(maxIso, max(minIso, computedIso))
+                    stateLock.lock()
+                    manualIso = clampedIso
+                    stateLock.unlock()
+                    let duration = clampedExposureDuration(seconds: sec, for: device.activeFormat)
+                    device.setExposureModeCustom(duration: duration, iso: clampedIso)
+                }
 
             case "isoPriority":
-                let iso = min(maxIso, max(minIso, manualIso))
-                let currentProduct = Double(device.iso) * CMTimeGetSeconds(device.exposureDuration) * pow(2.0, Double(evBias))
-                let targetSec = currentProduct / Double(max(1.0, iso))
-                let clampedSec = min(maxSec, max(minSec, targetSec))
-                manualShutterNs = Int64(clampedSec * 1_000_000_000.0)
-                let duration = CMTimeMakeWithSeconds(clampedSec, preferredTimescale: 1_000_000_000)
-                device.setExposureModeCustom(duration: duration, iso: iso)
+                if device.isExposureModeSupported(.custom) {
+                    let baseline = existingBaseline ?? max(1e-4, Double(device.iso) * CMTimeGetSeconds(device.exposureDuration))
+                    if existingBaseline == nil {
+                        stateLock.lock()
+                        baselineExposureProduct = baseline
+                        stateLock.unlock()
+                    }
+                    let iso = min(maxIso, max(minIso, targetIso))
+                    let currentProduct = baseline * pow(2.0, Double(ev))
+                    let targetSec = currentProduct / Double(max(1.0, iso))
+                    let clampedSec = min(maxSec, max(minSec, targetSec))
+                    stateLock.lock()
+                    manualShutterNs = Int64(clampedSec * 1_000_000_000.0)
+                    stateLock.unlock()
+                    let duration = clampedExposureDuration(seconds: clampedSec, for: device.activeFormat)
+                    device.setExposureModeCustom(duration: duration, iso: iso)
+                }
 
             default:
                 break
             }
 
             // White Balance
-            if wbAuto {
+            if isWbAuto {
                 if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
                     device.whiteBalanceMode = .continuousAutoWhiteBalance
                 }
-            } else {
+            } else if device.isWhiteBalanceModeSupported(.locked) {
                 let tempAndTint = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(
-                    temperature: min(9500, max(2500, wbKelvin)),
-                    tint: min(150, max(-150, wbTint * 100.0))
+                    temperature: min(9500, max(2500, targetKelvin)),
+                    tint: min(150, max(-150, targetTint * 100.0))
                 )
                 var gains = device.deviceWhiteBalanceGains(for: tempAndTint)
                 let maxGain = device.maxWhiteBalanceGain
@@ -541,46 +680,61 @@ final class ProCameraPlugin: NSObject,
             }
 
             // Focus
-            if focusAuto {
+            if isFocusAuto {
                 if device.isFocusModeSupported(.continuousAutoFocus) {
                     device.focusMode = .continuousAutoFocus
                 }
             } else if device.isLockingFocusWithCustomLensPositionSupported {
-                let pos = min(1.0, max(0.0, manualFocusNormalized))
+                let pos = min(1.0, max(0.0, targetFocusPos))
                 device.setFocusModeLocked(lensPosition: pos)
             }
 
-            // Torch
+            // Torch (isolated so thermal/availability errors never skip zoom)
             if device.hasTorch {
-                if flashMode == "torch" {
-                    try device.setTorchModeOn(level: 0.8)
-                } else {
+                if targetFlashMode == "torch" {
+                    if device.isTorchAvailable && device.isTorchModeSupported(.on) {
+                        do {
+                            try device.setTorchModeOn(level: 0.8)
+                        } catch {
+                            // Ignore transient torch errors
+                        }
+                    }
+                } else if device.isTorchModeSupported(.off) {
                     device.torchMode = .off
                 }
             }
 
             // Zoom
             let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 12.0)
-            device.videoZoomFactor = min(maxZoom, max(1.0, currentZoom))
+            device.videoZoomFactor = min(maxZoom, max(1.0, targetZoom))
         } catch {
             // Best-effort configuration
         }
     }
 
     private func triggerTapFocus(x: Double, y: Double) {
-        guard let device = videoDevice else { return }
-        let point = CGPoint(x: min(1.0, max(0.0, x)), y: min(1.0, max(0.0, y)))
+        stateLock.lock()
+        let device = videoDevice
+        let mode = exposureMode
+        stateLock.unlock()
+
+        guard let device = device else { return }
+        let clampedX = min(1.0, max(0.0, x))
+        let clampedY = min(1.0, max(0.0, y))
+        let point: CGPoint = device.position == .front
+            ? CGPoint(x: clampedY, y: clampedX)
+            : CGPoint(x: clampedY, y: 1.0 - clampedX)
         do {
             try device.lockForConfiguration()
-            if device.isFocusPointOfInterestSupported {
+            defer { device.unlockForConfiguration() }
+            if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
                 device.focusPointOfInterest = point
                 device.focusMode = .autoFocus
             }
-            if exposureMode == "auto" && device.isExposurePointOfInterestSupported {
+            if mode == "auto" && device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExpose) {
                 device.exposurePointOfInterest = point
                 device.exposureMode = .autoExpose
             }
-            device.unlockForConfiguration()
         } catch {
         }
     }
@@ -597,10 +751,17 @@ final class ProCameraPlugin: NSObject,
         latestPixelBuffer = pb
         bufferLock.unlock()
 
-        if textureId >= 0 {
+        stateLock.lock()
+        let tid = textureId
+        stateLock.unlock()
+        if tid >= 0 {
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, self.textureId >= 0 else { return }
-                self.textureRegistry.textureFrameAvailable(self.textureId)
+                guard let self = self else { return }
+                self.stateLock.lock()
+                let currentTid = self.textureId
+                self.stateLock.unlock()
+                guard currentTid >= 0 else { return }
+                self.textureRegistry.textureFrameAvailable(currentTid)
             }
         }
 
@@ -662,10 +823,13 @@ final class ProCameraPlugin: NSObject,
             return bins.map { Double($0) / Double(m) }
         }
 
+        stateLock.lock()
         let dev = videoDevice
+        let fallbackFocus = manualFocusNormalized
+        stateLock.unlock()
         let iso = Int(dev?.iso ?? 100)
         let shutterNs = Int64(CMTimeGetSeconds(dev?.exposureDuration ?? CMTime(value: 1, timescale: 60)) * 1_000_000_000)
-        let focusDist = Double(dev?.lensPosition ?? manualFocusNormalized)
+        let focusDist = Double(dev?.lensPosition ?? fallbackFocus)
 
         let payload: [String: Any] = [
             "type": "telemetry",
@@ -686,6 +850,27 @@ final class ProCameraPlugin: NSObject,
 
     // MARK: - Still Capture & Bracketing
 
+    private func selectRawPixelFormat(
+        saveDng: Bool,
+        isBracket: Bool,
+        device: AVCaptureDevice?
+    ) -> OSType? {
+        let rawTypes = photoOutput.availableRawPhotoPixelFormatTypes
+        guard saveDng, !rawTypes.isEmpty else { return nil }
+
+        // Apple ProRAW is preferred for single-shot DNG (not supported in bracketed settings).
+        if !isBracket, let proRaw = rawTypes.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) {
+            return proRaw
+        }
+
+        // Bayer RAW requires videoZoomFactor == 1.0 (and photoQualityPrioritization = .speed).
+        let zoom = device?.videoZoomFactor ?? 1.0
+        guard abs(zoom - 1.0) < 0.001 else {
+            return nil
+        }
+        return rawTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) })
+    }
+
     private func captureStillPhoto(
         saveDng: Bool,
         maxResolution: Bool,
@@ -701,50 +886,77 @@ final class ProCameraPlugin: NSObject,
                 return
             }
 
+            self.stateLock.lock()
+            let device = self.videoDevice
+            let currentFlash = self.flashMode
+            self.stateLock.unlock()
+
+            let maxBracket = Int(self.photoOutput.maxBracketedCapturePhotoCount)
+            let isBracket = offsets.count > 1 && maxBracket >= 2
+            let effectiveOffsets: [Double] = isBracket ? Array(offsets.prefix(maxBracket)) : [offsets.first ?? 0.0]
+
+            let selectedRawFmt = self.selectRawPixelFormat(
+                saveDng: saveDng,
+                isBracket: isBracket,
+                device: device
+            )
+
             self.pendingPhotoResult = result
             self.capturedPhotoPaths = []
             self.capturedRawPaths = []
-            self.expectedPhotoCount = max(1, offsets.count)
+            self.expectedPhotoCount = effectiveOffsets.count
             self.receivedProcessedCount = 0
             self.receivedRawCount = 0
-
-            let rawTypes = self.photoOutput.availableRawPhotoPixelFormatTypes
-            self.expectRawCapture = saveDng && !rawTypes.isEmpty
+            self.expectRawCapture = (selectedRawFmt != nil)
 
             let avFlash: AVCaptureDevice.FlashMode
-            switch self.flashMode {
+            switch currentFlash {
             case "on": avFlash = .on
             case "auto": avFlash = .auto
             default: avFlash = .off
             }
 
-            if offsets.count > 1 {
-                let bracketed = offsets.map {
-                    AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: Float($0))
+            if isBracket {
+                let minBias = device?.minExposureTargetBias ?? -2.0
+                let maxBias = device?.maxExposureTargetBias ?? 2.0
+                let bracketed = effectiveOffsets.map { offset in
+                    let clampedBias = min(maxBias, max(minBias, Float(offset)))
+                    return AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(
+                        exposureTargetBias: clampedBias
+                    )
                 }
                 let settings = AVCapturePhotoBracketSettings(
-                    rawPixelFormatType: self.expectRawCapture ? rawTypes.first! : 0,
+                    rawPixelFormatType: selectedRawFmt ?? 0,
                     processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg],
                     bracketedSettings: bracketed
                 )
                 settings.isHighResolutionPhotoEnabled = maxResolution
-                if self.photoOutput.supportedFlashModes.contains(avFlash) {
-                    settings.flashMode = avFlash
+                if let rawFmt = selectedRawFmt, AVCapturePhotoOutput.isBayerRAWPixelFormat(rawFmt) {
+                    settings.photoQualityPrioritization = .speed
+                }
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    settings.isShutterSoundSuppressionEnabled = true
                 }
                 self.photoOutput.capturePhoto(with: settings, delegate: self)
             } else {
                 let settings: AVCapturePhotoSettings
-                if self.expectRawCapture, let rawFmt = rawTypes.first {
+                if let rawFmt = selectedRawFmt {
                     settings = AVCapturePhotoSettings(
                         rawPixelFormatType: rawFmt,
                         processedFormat: [AVVideoCodecKey: AVVideoCodecType.jpeg]
                     )
+                    if AVCapturePhotoOutput.isBayerRAWPixelFormat(rawFmt) {
+                        settings.photoQualityPrioritization = .speed
+                    }
                 } else {
                     settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
                 }
                 settings.isHighResolutionPhotoEnabled = maxResolution
                 if self.photoOutput.supportedFlashModes.contains(avFlash) {
                     settings.flashMode = avFlash
+                }
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    settings.isShutterSoundSuppressionEnabled = true
                 }
                 self.photoOutput.capturePhoto(with: settings, delegate: self)
             }
@@ -756,50 +968,81 @@ final class ProCameraPlugin: NSObject,
         didFinishProcessingPhoto photo: AVCapturePhoto,
         error: Error?
     ) {
-        if let err = error {
-            DispatchQueue.main.async { [weak self] in
-                self?.pendingPhotoResult?(
-                    FlutterError(code: "CAPTURE_FAILED", message: err.localizedDescription, details: nil)
-                )
-                self?.pendingPhotoResult = nil
+        let isRaw = photo.isRawPhoto
+        let photoData = (error == nil) ? photo.fileDataRepresentation() : nil
+
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard self.pendingPhotoResult != nil else { return }
+
+            if let err = error {
+                let res = self.pendingPhotoResult
+                self.pendingPhotoResult = nil
+                DispatchQueue.main.async {
+                    res?(FlutterError(code: "CAPTURE_FAILED", message: err.localizedDescription, details: nil))
+                }
+                return
             }
-            return
-        }
 
-        guard let data = photo.fileDataRepresentation() else { return }
-        let tempDir = FileManager.default.temporaryDirectory
-        let ts = Int64(Date().timeIntervalSince1970 * 1000)
+            let tempDir = FileManager.default.temporaryDirectory
+            let ts = Int64(Date().timeIntervalSince1970 * 1000)
 
-        if photo.isRawPhoto {
-            let rawUrl = tempDir.appendingPathComponent("kinetik_raw_\(ts)_\(receivedRawCount).dng")
-            try? data.write(to: rawUrl)
-            capturedRawPaths.append(rawUrl.path)
-            receivedRawCount += 1
-        } else {
-            let jpgUrl = tempDir.appendingPathComponent("kinetik_\(ts)_\(receivedProcessedCount).jpg")
-            try? data.write(to: jpgUrl)
-            capturedPhotoPaths.append(jpgUrl.path)
-            receivedProcessedCount += 1
-        }
+            if isRaw {
+                let idx = self.receivedRawCount
+                self.receivedRawCount += 1
+                if let data = photoData {
+                    let rawUrl = tempDir.appendingPathComponent("kinetik_raw_\(ts)_\(idx).dng")
+                    do {
+                        try data.write(to: rawUrl)
+                        self.capturedRawPaths.append(rawUrl.path)
+                    } catch {
+                        // Omit failed DNG path
+                    }
+                }
+            } else {
+                let idx = self.receivedProcessedCount
+                self.receivedProcessedCount += 1
+                if let data = photoData {
+                    let jpgUrl = tempDir.appendingPathComponent("kinetik_\(ts)_\(idx).jpg")
+                    do {
+                        try data.write(to: jpgUrl)
+                        self.capturedPhotoPaths.append(jpgUrl.path)
+                    } catch {
+                        // Omit failed JPEG path
+                    }
+                }
+            }
 
-        let processedDone = receivedProcessedCount >= expectedPhotoCount
-        let rawDone = !expectRawCapture || receivedRawCount >= expectedPhotoCount
-        if processedDone && rawDone, let res = pendingPhotoResult {
-            pendingPhotoResult = nil
-            let dev = videoDevice
-            let payload: [String: Any] = [
-                "paths": capturedPhotoPaths,
-                "rawPaths": capturedRawPaths,
-                "metadata": [
-                    "iso": Int(dev?.iso ?? 100),
-                    "shutterNs": Int64(CMTimeGetSeconds(dev?.exposureDuration ?? CMTime(value: 1, timescale: 60)) * 1_000_000_000),
-                    "kelvin": Int(wbKelvin),
-                    "focalLengthMm": 4.2,
-                    "aperture": Double(dev?.lensAperture ?? 1.8),
-                ],
-            ]
-            DispatchQueue.main.async {
-                res(payload)
+            let processedDone = self.receivedProcessedCount >= self.expectedPhotoCount
+            let rawDone = !self.expectRawCapture || self.receivedRawCount >= self.expectedPhotoCount
+            if processedDone && rawDone, let res = self.pendingPhotoResult {
+                self.pendingPhotoResult = nil
+                if self.capturedPhotoPaths.isEmpty {
+                    DispatchQueue.main.async {
+                        res(FlutterError(code: "CAPTURE_FAILED", message: "No photo data captured", details: nil))
+                    }
+                    return
+                }
+
+                self.stateLock.lock()
+                let dev = self.videoDevice
+                let kelvin = Int(self.wbKelvin)
+                self.stateLock.unlock()
+
+                let payload: [String: Any] = [
+                    "paths": self.capturedPhotoPaths,
+                    "rawPaths": self.capturedRawPaths,
+                    "metadata": [
+                        "iso": Int(dev?.iso ?? 100),
+                        "shutterNs": Int64(CMTimeGetSeconds(dev?.exposureDuration ?? CMTime(value: 1, timescale: 60)) * 1_000_000_000),
+                        "kelvin": kelvin,
+                        "focalLengthMm": 4.2,
+                        "aperture": Double(dev?.lensAperture ?? 1.8),
+                    ],
+                ]
+                DispatchQueue.main.async {
+                    res(payload)
+                }
             }
         }
     }
@@ -814,65 +1057,181 @@ final class ProCameraPlugin: NSObject,
     ) {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
-            guard !self.movieOutput.isRecording else {
+            guard !self.movieOutput.isRecording,
+                  self.pendingVideoStartResult == nil,
+                  self.videoFinishResult == nil else {
                 DispatchQueue.main.async {
                     result(FlutterError(code: "ALREADY_RECORDING", message: "Already recording", details: nil))
                 }
                 return
             }
 
+            self.audioPool.setRecordingActive(true)
+
             self.session.beginConfiguration()
-            self.session.sessionPreset = width >= 3840 ? .hd4K3840x2160 : .hd1920x1080
-            if recordAudio, self.audioInput == nil,
-               let mic = AVCaptureDevice.default(for: .audio),
-               let micInput = try? AVCaptureDeviceInput(device: mic),
-               self.session.canAddInput(micInput) {
-                self.session.addInput(micInput)
-                self.audioInput = micInput
+            let targetPreset: AVCaptureSession.Preset = width >= 3840 ? .hd4K3840x2160 : .hd1920x1080
+            if self.session.canSetSessionPreset(targetPreset) {
+                self.session.sessionPreset = targetPreset
+            } else if targetPreset != .hd1920x1080 && self.session.canSetSessionPreset(.hd1920x1080) {
+                self.session.sessionPreset = .hd1920x1080
+            } else if self.session.canSetSessionPreset(.high) {
+                self.session.sessionPreset = .high
             }
+
+            if recordAudio {
+                if self.audioInput == nil,
+                   let mic = AVCaptureDevice.default(for: .audio),
+                   let micInput = try? AVCaptureDeviceInput(device: mic),
+                   self.session.canAddInput(micInput) {
+                    self.session.addInput(micInput)
+                    self.audioInput = micInput
+                }
+            } else if let existingAudio = self.audioInput {
+                self.session.removeInput(existingAudio)
+                self.audioInput = nil
+            }
+
+            self.configureVideoConnection(self.movieOutput.connection(with: .video), mirror: false)
+            self.configureVideoConnection(self.videoOutput.connection(with: .video), mirror: false)
             self.session.commitConfiguration()
 
-            if let dev = self.videoDevice {
-                try? dev.lockForConfiguration()
-                let dur = CMTime(value: 1, timescale: CMTimeScale(fps))
-                dev.activeVideoMinFrameDuration = dur
-                dev.activeVideoMaxFrameDuration = dur
-                dev.unlockForConfiguration()
+            self.stateLock.lock()
+            let dev = self.videoDevice
+            self.stateLock.unlock()
+
+            if let dev = dev {
+                let requestedFps = Double(max(1, fps))
+                let supportsCurrent = dev.activeFormat.videoSupportedFrameRateRanges.contains {
+                    requestedFps >= $0.minFrameRate && requestedFps <= $0.maxFrameRate
+                }
+                if !supportsCurrent {
+                    let currentDims = CMVideoFormatDescriptionGetDimensions(dev.activeFormat.formatDescription)
+                    let matchingFormat = dev.formats.first(where: { fmt in
+                        let dims = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+                        let fpsOk = fmt.videoSupportedFrameRateRanges.contains {
+                            requestedFps >= $0.minFrameRate && requestedFps <= $0.maxFrameRate
+                        }
+                        return fpsOk && dims.width == currentDims.width && dims.height == currentDims.height
+                    }) ?? dev.formats.first(where: { fmt in
+                        fmt.videoSupportedFrameRateRanges.contains {
+                            requestedFps >= $0.minFrameRate && requestedFps <= $0.maxFrameRate
+                        }
+                    })
+
+                    if let fmt = matchingFormat {
+                        self.session.beginConfiguration()
+                        if self.session.canSetSessionPreset(.inputPriority) {
+                            self.session.sessionPreset = .inputPriority
+                        }
+                        do {
+                            try dev.lockForConfiguration()
+                            defer { dev.unlockForConfiguration() }
+                            dev.activeFormat = fmt
+                        } catch {
+                            // Ignore format switch error; clamp against activeFormat below
+                        }
+                        self.configureVideoConnection(self.movieOutput.connection(with: .video), mirror: false)
+                        self.configureVideoConnection(self.videoOutput.connection(with: .video), mirror: false)
+                        self.session.commitConfiguration()
+                    }
+                }
+
+                do {
+                    try dev.lockForConfiguration()
+                    defer { dev.unlockForConfiguration() }
+                    let ranges = dev.activeFormat.videoSupportedFrameRateRanges
+                    if let targetRange = ranges.first(where: {
+                        requestedFps >= $0.minFrameRate && requestedFps <= $0.maxFrameRate
+                    }) ?? ranges.max(by: { $0.maxFrameRate < $1.maxFrameRate }) {
+                        let clampedFps = min(targetRange.maxFrameRate, max(targetRange.minFrameRate, requestedFps))
+                        let desired = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(clampedFps.rounded()))))
+                        let clampedDur = CMTimeMinimum(
+                            targetRange.maxFrameDuration,
+                            CMTimeMaximum(targetRange.minFrameDuration, desired)
+                        )
+                        dev.activeVideoMinFrameDuration = clampedDur
+                        dev.activeVideoMaxFrameDuration = clampedDur
+                    }
+                } catch {
+                    // Best-effort FPS configuration; lockForConfiguration failed so do not unlock
+                }
             }
 
             let outUrl = FileManager.default.temporaryDirectory
                 .appendingPathComponent("kinetik_vid_\(Int64(Date().timeIntervalSince1970 * 1000)).mov")
             try? FileManager.default.removeItem(at: outUrl)
+
+            self.stateLock.lock()
             self.videoStartDate = Date()
+            self.isRecordingAudio = recordAudio && (self.audioInput != nil)
+            self.stateLock.unlock()
+
+            self.pendingVideoStartResult = result
             self.movieOutput.startRecording(to: outUrl, recordingDelegate: self)
+        }
+    }
+
+    private func stopVideoRecording(result: @escaping FlutterResult) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard self.movieOutput.isRecording else {
+                DispatchQueue.main.async {
+                    result(FlutterError(code: "NOT_RECORDING", message: "Not recording", details: nil))
+                }
+                return
+            }
+            guard self.videoFinishResult == nil else {
+                DispatchQueue.main.async {
+                    result(FlutterError(code: "BUSY", message: "Stop recording already in progress", details: nil))
+                }
+                return
+            }
+            self.videoFinishResult = result
+            self.movieOutput.stopRecording()
+        }
+    }
+
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didStartRecordingTo fileURL: URL,
+        from connections: [AVCaptureConnection]
+    ) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            self.videoStartDate = Date()
+            self.stateLock.unlock()
+
+            let startRes = self.pendingVideoStartResult
+            self.pendingVideoStartResult = nil
 
             DispatchQueue.main.async {
                 self.audioMeterTimer?.invalidate()
                 self.audioMeterTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                    guard let self = self, let start = self.videoStartDate else { return }
+                    guard let self = self else { return }
+                    self.stateLock.lock()
+                    let start = self.videoStartDate
+                    let audioEnabled = self.isRecordingAudio
+                    self.stateLock.unlock()
+                    guard let start = start else { return }
+
                     let elapsedMs = Int64(Date().timeIntervalSince(start) * 1000)
-                    let level = Double.random(in: 0.12...0.55)
+                    let level: Double
+                    if audioEnabled,
+                       let db = self.movieOutput.connection(with: .audio)?.audioChannels.first?.averagePowerLevel,
+                       db.isFinite {
+                        level = max(0.0, min(1.0, Double((db + 60.0) / 60.0)))
+                    } else {
+                        level = 0.0
+                    }
                     self.eventSink?([
                         "type": "audioPeak",
                         "level": level,
                         "durationMs": elapsedMs,
                     ])
                 }
-                result(nil)
+                startRes?(nil)
             }
-        }
-    }
-
-    private func stopVideoRecording(result: @escaping FlutterResult) {
-        sessionQueue.async { [weak self] in
-            guard let self = self, self.movieOutput.isRecording else {
-                DispatchQueue.main.async {
-                    result(FlutterError(code: "NOT_RECORDING", message: "Not recording", details: nil))
-                }
-                return
-            }
-            self.videoFinishResult = result
-            self.movieOutput.stopRecording()
         }
     }
 
@@ -886,21 +1245,52 @@ final class ProCameraPlugin: NSObject,
             self?.audioMeterTimer?.invalidate()
             self?.audioMeterTimer = nil
         }
-        let durationMs = Int64((Date().timeIntervalSince(videoStartDate ?? Date())) * 1000)
+
+        stateLock.lock()
+        let start = videoStartDate
+        videoStartDate = nil
+        isRecordingAudio = false
+        let dev = videoDevice
+        stateLock.unlock()
+        let durationMs = Int64((Date().timeIntervalSince(start ?? Date())) * 1000)
 
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             self.session.beginConfiguration()
-            self.session.sessionPreset = .photo
+            if let dev = dev {
+                do {
+                    try dev.lockForConfiguration()
+                    defer { dev.unlockForConfiguration() }
+                    dev.activeVideoMinFrameDuration = .invalid
+                    dev.activeVideoMaxFrameDuration = .invalid
+                } catch {
+                    // Best-effort reset
+                }
+            }
+            if self.session.canSetSessionPreset(.photo) {
+                self.session.sessionPreset = .photo
+            }
+            self.configureVideoConnection(self.videoOutput.connection(with: .video), mirror: false)
+            self.configureVideoConnection(self.photoOutput.connection(with: .video), mirror: false)
+            self.configureVideoConnection(self.movieOutput.connection(with: .video), mirror: false)
             self.session.commitConfiguration()
+            self.applyDeviceControls()
 
-            let res = self.videoFinishResult
+            self.audioPool.setRecordingActive(false)
+
+            let startRes = self.pendingVideoStartResult
+            self.pendingVideoStartResult = nil
+            let finishRes = self.videoFinishResult
             self.videoFinishResult = nil
+
             DispatchQueue.main.async {
                 if let err = error {
-                    res?(FlutterError(code: "VIDEO_ERROR", message: err.localizedDescription, details: nil))
+                    let flutterErr = FlutterError(code: "VIDEO_ERROR", message: err.localizedDescription, details: nil)
+                    startRes?(flutterErr)
+                    finishRes?(flutterErr)
                 } else {
-                    res?([
+                    startRes?(nil)
+                    finishRes?([
                         "path": outputFileURL.path,
                         "durationMs": durationMs,
                     ])

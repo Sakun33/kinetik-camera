@@ -480,9 +480,13 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
           _currentEntry = updated;
         });
         unawaited(widget.controller.audioHaptics.playShutter());
+        final exportedOk =
+            exportToGallery && widget.controller.lastGalleryExportSucceeded;
         _showToast(
           exportToGallery
-              ? 'Exported full-res JPEG to Kinetik album'
+              ? (exportedOk
+                  ? 'Exported full-res JPEG to Kinetik album'
+                  : 'Saved to Film Roll, but Photos library export failed — check Photos permission')
               : 'Saved non-destructive edit to Film Roll',
         );
       } else {

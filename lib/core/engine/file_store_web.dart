@@ -51,6 +51,17 @@ class _WebFileStore implements FileStore {
       _bytesStore.containsKey(path) || _bytesStore.containsKey(_key(path));
 
   @override
+  Future<String> persistFileFromPath(String sourcePath, String targetRelativePath) async {
+    final bytes = await readBytes(sourcePath);
+    if (bytes == null) return sourcePath;
+    final dest = await writeBytes(targetRelativePath, bytes);
+    if (dest != sourcePath) {
+      await deleteFile(sourcePath);
+    }
+    return dest;
+  }
+
+  @override
   ImageProvider? imageProviderForPath(String path) {
     final bytes = _bytesStore[path] ?? _bytesStore[_key(path)];
     if (bytes == null) return null;

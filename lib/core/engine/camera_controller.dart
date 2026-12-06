@@ -24,6 +24,12 @@ import 'storage_service.dart';
 import 'synthetic_sensor.dart';
 import 'tilt_lighting.dart';
 
+typedef GalleryExportFn = Future<void> Function(
+  String path, {
+  String? album,
+  required bool isVideo,
+});
+
 /// Central state & lifecycle controller for Kinetik Camera:
 /// - Persisted settings, film styles, custom colorways, film roll, and streak heatmap
 /// - Native Camera2/AVFoundation hardware pipeline with automatic SyntheticSensor fallback
@@ -34,6 +40,7 @@ class KinetikCameraController extends ChangeNotifier {
     StorageService? storage,
     TiltLightingController? tiltLighting,
     HapticSoundEngine? audioHaptics,
+    this.galleryExporter,
   })  : _platform = platform ?? CameraPlatform.instance,
         _storage = storage ?? StorageService.instance,
         _tiltLighting = tiltLighting ?? TiltLightingController(),
@@ -91,6 +98,7 @@ class KinetikCameraController extends ChangeNotifier {
   final StorageService _storage;
   final TiltLightingController _tiltLighting;
   final HapticSoundEngine _audioHaptics;
+  final GalleryExportFn? galleryExporter;
 
   CameraSettings _settings = const CameraSettings();
   ShootingState _state = const ShootingState();
@@ -103,11 +111,17 @@ class KinetikCameraController extends ChangeNotifier {
   LiveHistogram _histogram = LiveHistogram.empty;
 
   int? _nativeTextureId;
+  int _photoPreviewWidth = 1080;
+  int _photoPreviewHeight = 1440;
+  int _previewWidth = 1080;
+  int _previewHeight = 1440;
   ui.Image? _syntheticFrame;
   ui.Image? _pendingDisposeFrame;
   bool _isSyntheticMode = true;
   PhotoEntry? _lastCapturedForReview;
   PhotoEditRecipe? _copiedLabRecipe;
+  String? _lastGalleryExportError;
+  bool _lastGalleryExportSucceeded = true;
   bool _isInitialized = false;
   Future<void>? _initializingFuture;
 
@@ -167,10 +181,14 @@ class KinetikCameraController extends ChangeNotifier {
   Map<String, int> get activityCounts => Map<String, int>.unmodifiable(_activityCounts);
   LiveHistogram get histogram => _histogram;
   int? get nativeTextureId => _nativeTextureId;
+  int get previewWidth => _previewWidth;
+  int get previewHeight => _previewHeight;
   ui.Image? get syntheticFrame => _syntheticFrame;
   bool get isSyntheticMode => _isSyntheticMode;
   PhotoEntry? get lastCapturedForReview => _lastCapturedForReview;
   PhotoEditRecipe? get copiedLabRecipe => _copiedLabRecipe;
+  String? get lastGalleryExportError => _lastGalleryExportError;
+  bool get lastGalleryExportSucceeded => _lastGalleryExportSucceeded;
   TiltLightingController get tiltLighting => _tiltLighting;
   HapticSoundEngine get audioHaptics => _audioHaptics;
   bool get isInitialized => _isInitialized;
@@ -232,6 +250,10 @@ class KinetikCameraController extends ChangeNotifier {
       if (nativeInit != null && nativeInit.textureId >= 0) {
         _isSyntheticMode = false;
         _nativeTextureId = nativeInit.textureId;
+        _photoPreviewWidth = math.max(1, nativeInit.previewWidth);
+        _photoPreviewHeight = math.max(1, nativeInit.previewHeight);
+        _previewWidth = _photoPreviewWidth;
+        _previewHeight = _photoPreviewHeight;
         if (nativeInit.lenses.isNotEmpty) {
           _lenses = nativeInit.lenses;
         }
@@ -773,6 +795,12 @@ class KinetikCameraController extends ChangeNotifier {
       final res = await _platform.switchLens(target.id);
       if (_disposed) return;
       if (res != null) {
+        _photoPreviewWidth = math.max(1, res.previewWidth);
+        _photoPreviewHeight = math.max(1, res.previewHeight);
+        if (!_state.isRecording) {
+          _previewWidth = _photoPreviewWidth;
+          _previewHeight = _photoPreviewHeight;
+        }
         _maxZoom = math.max(1.0, res.maxZoom);
         _supportsRaw = res.supportsRaw;
         _state = _state.copyWith(
@@ -1014,7 +1042,6 @@ class KinetikCameraController extends ChangeNotifier {
       }
 
       PhotoEntry? lastSavedEntry;
-      final isTestEnv = _isRunningInTestEnvironment();
 
       for (var i = 0; i < sourceJpegs.length; i++) {
         if (_disposed) return;
@@ -1048,12 +1075,9 @@ class KinetikCameraController extends ChangeNotifier {
         }
 
         if (_settings.saveToAlbum &&
-            !kIsWeb &&
-            !renderedPath.startsWith('mem://') &&
-            !isTestEnv) {
-          try {
-            await Gal.putImage(renderedPath, album: 'Kinetik');
-          } catch (_) {}
+            _canExportToGallery &&
+            !renderedPath.startsWith('mem://')) {
+          await _exportToGallery(renderedPath, isVideo: false);
         }
 
         final entry = PhotoEntry(
@@ -1158,7 +1182,11 @@ class KinetikCameraController extends ChangeNotifier {
         height: height,
         recordAudio: _settings.videoRecordAudio,
       );
-      if (!started && !_disposed) {
+      if (started) {
+        _previewWidth = height;
+        _previewHeight = width;
+        if (!_disposed) notifyListeners();
+      } else if (!_disposed) {
         _state = _state.copyWith(isRecording: false);
         notifyListeners();
       }
@@ -1194,6 +1222,8 @@ class KinetikCameraController extends ChangeNotifier {
           durationMs = res.durationMs;
         }
       }
+      _previewWidth = _photoPreviewWidth;
+      _previewHeight = _photoPreviewHeight;
     }
 
     final lens = activeLens;
@@ -1230,16 +1260,23 @@ class KinetikCameraController extends ChangeNotifier {
       'videos/${id}_poster.jpg',
       processedPoster.jpegBytes,
     );
-    final savedVideoPath = videoPath.isNotEmpty ? videoPath : posterPath;
+    String persistentVideoPath = '';
+    if (videoPath.isNotEmpty) {
+      final lower = videoPath.toLowerCase();
+      final ext = lower.endsWith('.mp4') ? 'mp4' : 'mov';
+      persistentVideoPath = await FileStore.instance.persistFileFromPath(
+        videoPath,
+        'videos/$id.$ext',
+      );
+    }
+    final savedVideoPath =
+        persistentVideoPath.isNotEmpty ? persistentVideoPath : posterPath;
 
     if (_settings.saveToAlbum &&
-        videoPath.isNotEmpty &&
-        !kIsWeb &&
-        !videoPath.startsWith('mem://') &&
-        !_isRunningInTestEnvironment()) {
-      try {
-        await Gal.putVideo(videoPath, album: 'Kinetik');
-      } catch (_) {}
+        persistentVideoPath.isNotEmpty &&
+        _canExportToGallery &&
+        !persistentVideoPath.startsWith('mem://')) {
+      await _exportToGallery(persistentVideoPath, isVideo: true);
     }
 
     final entry = PhotoEntry(
@@ -1383,12 +1420,9 @@ class KinetikCameraController extends ChangeNotifier {
     }
 
     if (exportToGallery &&
-        !kIsWeb &&
-        !newRenderedPath.startsWith('mem://') &&
-        !_isRunningInTestEnvironment()) {
-      try {
-        await Gal.putImage(newRenderedPath, album: 'Kinetik');
-      } catch (_) {}
+        _canExportToGallery &&
+        !newRenderedPath.startsWith('mem://')) {
+      await _exportToGallery(newRenderedPath, isVideo: false);
     }
 
     await _safeSaveFilmRoll();
@@ -1396,6 +1430,28 @@ class KinetikCameraController extends ChangeNotifier {
       notifyListeners();
     }
     return updated;
+  }
+
+  bool get _canExportToGallery =>
+      !kIsWeb && (galleryExporter != null || !_isRunningInTestEnvironment());
+
+  Future<bool> _exportToGallery(String path, {required bool isVideo}) async {
+    _lastGalleryExportError = null;
+    try {
+      if (galleryExporter != null) {
+        await galleryExporter!(path, album: 'Kinetik', isVideo: isVideo);
+      } else if (isVideo) {
+        await Gal.putVideo(path, album: 'Kinetik');
+      } else {
+        await Gal.putImage(path, album: 'Kinetik');
+      }
+      _lastGalleryExportSucceeded = true;
+      return true;
+    } catch (e) {
+      _lastGalleryExportSucceeded = false;
+      _lastGalleryExportError = e.toString();
+      return false;
+    }
   }
 
   Future<PhotoEntry?> importPhotoToLab(Uint8List bytes, String name) async {

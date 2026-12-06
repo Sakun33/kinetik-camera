@@ -835,6 +835,8 @@ class _CameraScreenState extends State<CameraScreen> {
                                 lens.facing == 'front' &&
                                 settings.mirrorFrontCamera,
                             digitalZoom: state.digitalZoom,
+                            previewWidth: ctrl.previewWidth,
+                            previewHeight: ctrl.previewHeight,
                             fit: BoxFit.cover,
                             placeholder: _SensorPlaceholder(
                               lens: lens,

@@ -73,6 +73,8 @@ class LiveCameraShaderPreview extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.mirrorHorizontally = false,
     this.digitalZoom = 1.0,
+    this.previewWidth = 1080,
+    this.previewHeight = 1440,
     this.placeholder,
   });
 
@@ -103,6 +105,8 @@ class LiveCameraShaderPreview extends StatefulWidget {
   final BoxFit fit;
   final bool mirrorHorizontally;
   final double digitalZoom;
+  final int previewWidth;
+  final int previewHeight;
   final Widget? placeholder;
 
   @override
@@ -229,9 +233,9 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
       ..setImageSampler(1, lutImage, filterQuality: FilterQuality.low);
   }
 
-  Widget _wrapMirrorAndZoom(Widget child) {
+  Widget _wrapMirrorAndZoom(Widget child, {bool applyDigitalZoom = true}) {
     var current = child;
-    if (widget.digitalZoom > 1.01) {
+    if (applyDigitalZoom && widget.digitalZoom > 1.01) {
       current = Transform.scale(
         scale: widget.digitalZoom.clamp(1.0, 8.0),
         child: current,
@@ -252,13 +256,25 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
     final lut = _lutImage;
     final hasValidLut = lut != null && !lut.debugDisposed;
 
-    // Mode 1: Native camera texture stream
+    // Mode 1: Native camera texture stream (AVCaptureDevice/Camera2 already
+    // handles optical/digital zoom natively, so skip widget Transform.scale).
     if (widget.textureId != null && widget.textureId! >= 0) {
+      final texW = math.max(1.0, widget.previewWidth.toDouble());
+      final texH = math.max(1.0, widget.previewHeight.toDouble());
       final texWidget = _wrapMirrorAndZoom(
-        Texture(
-          textureId: widget.textureId!,
-          filterQuality: FilterQuality.low,
+        FittedBox(
+          fit: widget.fit,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: texW,
+            height: texH,
+            child: Texture(
+              textureId: widget.textureId!,
+              filterQuality: FilterQuality.low,
+            ),
+          ),
         ),
+        applyDigitalZoom: false,
       );
 
       final liveShader = _liveShader;
