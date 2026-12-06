@@ -351,7 +351,7 @@ void main() {
   });
 
   group('iOS Settings & Onboarding fixes', () {
-    testWidgets('SettingsScreen removes unimplemented Geotag EXIF Location toggle', (WidgetTester tester) async {
+    testWidgets('SettingsScreen removes unimplemented Geotag EXIF Location toggle and shows Pro Mode / Filter Strip', (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final controller = KinetikCameraController();
       addTearDown(controller.dispose);
@@ -365,7 +365,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Geotag EXIF Location'), findsNothing);
-      expect(find.text('Embed Film Recipe EXIF Tag'), findsOneWidget);
+      expect(find.text('Pro Mode'), findsOneWidget);
+      expect(find.text('Show Filter Strip'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Embed Film Recipe EXIF'),
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Embed Film Recipe EXIF'), findsOneWidget);
     });
 
     testWidgets('OnboardingScreen skips Permission.sensors prompt on iOS', (WidgetTester tester) async {
@@ -404,18 +413,64 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('Kinetik Camera'), findsOneWidget);
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
 
-      final grantAll = find.text('Grant All Permissions');
-      await tester.ensureVisible(grantAll);
-      await tester.tap(grantAll);
+      expect(find.text('Camera & Photos Access'), findsOneWidget);
+      final allowAccess = find.text('Allow Access');
+      await tester.ensureVisible(allowAccess);
+      await tester.tap(allowAccess);
       await tester.pumpAndSettle();
 
       // PermissionGroup.sensors == 12 in permission_handler_platform_interface
       expect(requestedPermissions, isNot(contains(12)));
       // Camera (1), Microphone (7), Photos (9) were requested
       expect(requestedPermissions, containsAll(<int>[1, 7, 9]));
+    });
+
+    testWidgets('OnboardingScreen renders with zero RenderFlex overflow across 320x568, 390x844, and 800x600', (WidgetTester tester) async {
+      for (final size in const [Size(320, 568), Size(390, 844), Size(800, 600)]) {
+        SharedPreferences.setMockInitialValues({});
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        final capturedErrors = <FlutterErrorDetails>[];
+        final originalOnError = FlutterError.onError;
+        FlutterError.onError = (FlutterErrorDetails details) {
+          capturedErrors.add(details);
+          originalOnError?.call(details);
+        };
+
+        final controller = KinetikCameraController();
+        try {
+          await tester.runAsync(() => controller.initialize());
+          await tester.pumpWidget(
+            MaterialApp(
+              home: OnboardingScreen(controller: controller),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Kinetik Camera'), findsOneWidget);
+
+          await tester.tap(find.text('Continue'));
+          await tester.pumpAndSettle();
+          expect(find.text('Camera & Photos Access'), findsOneWidget);
+          expect(find.text('Start Shooting'), findsOneWidget);
+
+          expect(
+            capturedErrors,
+            isEmpty,
+            reason: 'Layout error in OnboardingScreen at $size',
+          );
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          await tester.pumpAndSettle();
+          controller.dispose();
+          FlutterError.onError = originalOnError;
+          tester.view.reset();
+        }
+      }
     });
   });
 }

@@ -234,7 +234,7 @@ void main() {
       expect(fromUnknownEnums.hdrMode, HdrMode.medium);
       expect(fromUnknownEnums.aspectRatio, CaptureAspectRatio.ratio4x3);
       expect(fromUnknownEnums.soundPack, SoundPack.leicaM);
-      expect(fromUnknownEnums.gridType, GridOverlayType.ruleOfThirds);
+      expect(fromUnknownEnums.gridType, GridOverlayType.none);
     });
   });
 }

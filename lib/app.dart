@@ -47,19 +47,51 @@ class _KinetikAppState extends State<KinetikApp> {
           colorScheme: ColorScheme.dark(
             primary: accent,
             secondary: accent,
-            surface: const Color(0xFF111318),
-            onSurface: const Color(0xFFF3F4F6),
+            surface: const Color(0xFF141518),
+            onSurface: const Color(0xFFF5F5F7),
           ),
-          scaffoldBackgroundColor: const Color(0xFF0A0B0E),
+          scaffoldBackgroundColor: const Color(0xFF000000),
+          canvasColor: const Color(0xFF000000),
           appBarTheme: const AppBarTheme(
-            backgroundColor: Color(0xFF0D0E12),
-            foregroundColor: Color(0xFFF3F4F6),
+            backgroundColor: Color(0xFF000000),
+            foregroundColor: Color(0xFFF5F5F7),
             elevation: 0,
+            scrolledUnderElevation: 0,
             centerTitle: false,
+            titleTextStyle: TextStyle(
+              color: Color(0xFFF5F5F7),
+              fontSize: 17,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.2,
+            ),
+          ),
+          textTheme: const TextTheme(
+            headlineSmall: TextStyle(
+              color: Color(0xFFF5F5F7),
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.3,
+            ),
+            titleMedium: TextStyle(
+              color: Color(0xFFF5F5F7),
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.2,
+            ),
+            bodyMedium: TextStyle(
+              color: Color(0xFFE5E5EA),
+              fontSize: 14,
+              fontWeight: FontWeight.w400,
+            ),
+            bodySmall: TextStyle(
+              color: Color(0xFF8E8E93),
+              fontSize: 12,
+              fontWeight: FontWeight.w400,
+            ),
           ),
           snackBarTheme: const SnackBarThemeData(
-            backgroundColor: Color(0xFF1B1E26),
-            contentTextStyle: TextStyle(color: Color(0xFFF3F4F6)),
+            backgroundColor: Color(0xFF1C1C1E),
+            contentTextStyle: TextStyle(color: Color(0xFFF5F5F7)),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -69,7 +101,7 @@ class _KinetikAppState extends State<KinetikApp> {
           debugShowCheckedModeBanner: false,
           theme: theme,
           home: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 320),
+            duration: const Duration(milliseconds: 300),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             child: _controller.settings.hasCompletedOnboarding

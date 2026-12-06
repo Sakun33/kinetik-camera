@@ -10,11 +10,13 @@ import '../../core/engine/camera_controller.dart';
 import '../../core/engine/file_store.dart';
 import '../../core/engine/photo_processor.dart';
 import '../../core/lut/cube_lut.dart';
+import '../../core/lut/filter_thumbnail_cache.dart';
 import '../../core/lut/lut_texture_cache.dart';
 import '../../core/models/colorway.dart';
 import '../../core/models/film_style.dart';
 import '../../core/models/photo_entry.dart';
 import '../../core/models/shooting_state.dart';
+import '../../widgets/filter_preset_strip.dart';
 import '../../widgets/histogram_widget.dart';
 import '../../widgets/shader_preview.dart';
 
@@ -68,7 +70,6 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
   late PhotoEditRecipe _recipe;
 
   ui.Image? _previewImage;
-  ui.Image? _miniThumbImage;
   Uint8List? _histSampleRgba;
   int _histSampleW = 0;
   int _histSampleH = 0;
@@ -90,6 +91,7 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
     super.initState();
     _currentEntry = widget.entry;
     _recipe = widget.entry.recipe;
+    FilterThumbnailCache.instance.prewarm(widget.controller.styles);
     _loadPreviewImage();
     _loadActiveLut();
   }
@@ -97,7 +99,6 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
   @override
   void dispose() {
     _previewImage?.dispose();
-    _miniThumbImage?.dispose();
     super.dispose();
   }
 
@@ -151,13 +152,9 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
         mini?.dispose();
         return;
       }
-      if (mini != null) {
-        setState(() {
-          _miniThumbImage = mini;
-        });
-      }
 
       final sample = await _extractSampleRgba(mini ?? decoded);
+      mini?.dispose();
       if (!mounted) return;
       if (sample != null) {
         _histSampleRgba = sample.$1;
@@ -1152,78 +1149,41 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             itemCount: dialStyles.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (context, index) {
               final style = dialStyles[index];
               final isSelected = style.id == _recipe.styleId;
               return GestureDetector(
                 onTap: () => _selectStyle(style),
                 child: SizedBox(
-                  width: 78,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: isSelected ? accent : const Color(0x28FFFFFF),
-                              width: isSelected ? 2.0 : 1.0,
-                            ),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8.5),
-                            child: _miniThumbImage != null &&
-                                    !_miniThumbImage!.debugDisposed
-                                ? ColorFiltered(
-                                    colorFilter: LutTextureCache.instance
-                                        .fallbackColorFilter(style, 1.0),
-                                    child: RawImage(
-                                      image: _miniThumbImage,
-                                      fit: BoxFit.cover,
-                                      width: double.infinity,
-                                      height: double.infinity,
-                                      filterQuality: FilterQuality.low,
-                                    ),
-                                  )
-                                : Container(
-                                    color: const Color(0xFF1A1D24),
-                                    child: Center(
-                                      child: Container(
-                                        width: 14,
-                                        height: 14,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: style.pipColor,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                  width: 70,
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: style.pipColor,
-                            ),
+                          FilterThumbnailTile(
+                            style: style,
+                            size: 60,
+                            borderRadius: 12,
+                            selected: isSelected,
+                            accentColor: accent,
+                            showCheckmark: isSelected,
                           ),
-                          const SizedBox(width: 4),
-                          Flexible(
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: 70,
                             child: Text(
                               style.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 10.5,
-                                fontWeight:
-                                    isSelected ? FontWeight.w700 : FontWeight.w500,
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
                                 color: isSelected
                                     ? accent
                                     : const Color(0xFFD1D5DB),
@@ -1232,7 +1192,7 @@ class _PhotoLabScreenState extends State<PhotoLabScreen> {
                           ),
                         ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               );

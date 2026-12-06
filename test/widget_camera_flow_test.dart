@@ -17,10 +17,9 @@ import 'package:kinetik_camera/features/photo_lab/photo_lab_screen.dart';
 import 'package:kinetik_camera/features/settings/settings_screen.dart';
 import 'package:kinetik_camera/features/studio/colorway_studio_screen.dart';
 import 'package:kinetik_camera/features/styles/styles_manager_screen.dart';
-import 'package:kinetik_camera/widgets/knurled_dial.dart';
+import 'package:kinetik_camera/widgets/filter_preset_strip.dart';
+import 'package:kinetik_camera/widgets/pro_control_tray.dart';
 import 'package:kinetik_camera/widgets/shader_preview.dart';
-import 'package:kinetik_camera/widgets/shutter_button.dart';
-import 'package:kinetik_camera/widgets/tactile_switch.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -43,7 +42,7 @@ void main() {
   }
 
   testWidgets(
-    'End-to-end onboarding, tactile camera controls, synthetic capture, gallery, viewer, photo lab, and studio screens',
+    'End-to-end onboarding, Easy & Pro camera controls, capture, gallery, viewer, photo lab, styles, settings, and studio screens',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
 
@@ -67,21 +66,14 @@ void main() {
       await waitUntil(tester, () => controller.isInitialized);
       await tester.pumpAndSettle();
 
-      // 1. OnboardingScreen -> step through 3 steps -> lands on CameraScreen
+      // 1. Clean 2-step OnboardingScreen -> lands on Easy Mode CameraScreen
       expect(find.byType(OnboardingScreen), findsOneWidget);
       expect(find.byType(CameraScreen), findsNothing);
-      expect(
-        find.text('KINETIK — Tactile Pro Photography & Cinema'),
-        findsOneWidget,
-      );
+      expect(find.text('Kinetik Camera'), findsOneWidget);
 
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
-      expect(find.text('Hardware & Darkroom Access'), findsOneWidget);
-
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
-      expect(find.text('Select Starter Colorway'), findsOneWidget);
+      expect(find.text('Camera & Photos Access'), findsOneWidget);
 
       await tester.tap(find.text('Start Shooting'));
       await waitUntil(
@@ -94,113 +86,109 @@ void main() {
       expect(find.byType(OnboardingScreen), findsNothing);
       expect(find.byType(CameraScreen), findsOneWidget);
 
-      // 2. Spin Style KnurledDial -> changes controller.activeStyle
-      final initialStyleId = controller.activeStyle.id;
-      final styleDialFinder = find.byWidgetPredicate(
-        (w) => w is KnurledDial && w.axis == Axis.horizontal,
-      );
-      expect(styleDialFinder, findsOneWidget);
+      // Easy Mode defaults: ProControlTray hidden, FilterPresetStrip visible
+      expect(controller.settings.proModeEnabled, isFalse);
+      expect(controller.settings.showFiltersStrip, isTrue);
+      expect(find.byType(ProControlTray), findsNothing);
+      expect(find.byType(FilterPresetStrip), findsOneWidget);
 
-      await tester.drag(styleDialFinder, const Offset(64, 0));
+      // 2. Tap a filter preset thumbnail in FilterPresetStrip -> changes controller.activeStyle
+      final initialStyleId = controller.activeStyle.id;
+      final portraInStrip = find.descendant(
+        of: find.byType(FilterPresetStrip),
+        matching: find.text('Portra 400'),
+      );
+      expect(portraInStrip, findsOneWidget);
+      await tester.tap(portraInStrip);
       await tester.pumpAndSettle();
       expect(controller.activeStyle.id, isNot(initialStyleId));
+      expect(controller.activeStyle.name, 'Portra 400');
 
-      // 3. Switch Exposure Mode (A -> M -> Tv -> Sv) -> interactive SHUTTER/ISO/WB/TINT pills
-      Finder oledPillText(String label) => find.descendant(
-            of: find.byWidgetPredicate(
-              (w) => w.runtimeType.toString() == '_OledParamPill',
-            ),
-            matching: find.text(label),
-          );
-      Finder switchStopText(String label) => find.descendant(
-            of: find.byType(TactileToggleSwitch),
+      // 3. Tap PRO pill -> reveals ProControlTray -> switch AUTO -> M -> Tv -> Sv,
+      //    tap ISO/WB/TINT/SHUTTER, drag horizontal scrubber -> updates ISO
+      await tester.tap(find.byKey(const Key('camera_pro_toggle')));
+      await tester.pumpAndSettle();
+      expect(controller.settings.proModeEnabled, isTrue);
+      expect(find.byType(ProControlTray), findsOneWidget);
+
+      Finder proTrayText(String label) => find.descendant(
+            of: find.byType(ProControlTray),
             matching: find.text(label),
           );
 
       expect(controller.state.exposureMode, ExposureMode.auto);
-      expect(oledPillText('EV'), findsOneWidget);
-      expect(oledPillText('SHUTTER'), findsOneWidget);
-      expect(oledPillText('ISO'), findsOneWidget);
-      expect(oledPillText('WB'), findsOneWidget);
-      expect(oledPillText('TINT'), findsOneWidget);
+      expect(proTrayText('EV'), findsOneWidget);
+      expect(proTrayText('SHUTTER'), findsOneWidget);
+      expect(proTrayText('ISO'), findsOneWidget);
+      expect(proTrayText('WB'), findsOneWidget);
+      expect(proTrayText('TINT'), findsOneWidget);
 
-      await tester.tap(switchStopText('M'));
+      await tester.tap(proTrayText('M'));
       await tester.pumpAndSettle();
       expect(controller.state.exposureMode, ExposureMode.manual);
-      expect(oledPillText('EV'), findsNothing);
-      expect(oledPillText('SHUTTER'), findsOneWidget);
-      expect(oledPillText('ISO'), findsOneWidget);
-      expect(oledPillText('WB'), findsOneWidget);
-      expect(oledPillText('TINT'), findsOneWidget);
+      expect(proTrayText('EV'), findsNothing);
+      expect(proTrayText('SHUTTER'), findsOneWidget);
+      expect(proTrayText('ISO'), findsOneWidget);
+      expect(proTrayText('WB'), findsOneWidget);
+      expect(proTrayText('TINT'), findsOneWidget);
 
-      await tester.tap(oledPillText('ISO'));
-      await tester.pumpAndSettle();
-      expect(controller.state.activeDialParam, ActiveDialParam.iso);
-
-      await tester.tap(oledPillText('WB'));
+      await tester.tap(proTrayText('WB'));
       await tester.pumpAndSettle();
       expect(controller.state.activeDialParam, ActiveDialParam.wb);
 
-      await tester.tap(oledPillText('TINT'));
+      await tester.tap(proTrayText('TINT'));
       await tester.pumpAndSettle();
       expect(controller.state.activeDialParam, ActiveDialParam.tint);
 
-      await tester.tap(oledPillText('SHUTTER'));
+      await tester.tap(proTrayText('SHUTTER'));
       await tester.pumpAndSettle();
       expect(controller.state.activeDialParam, ActiveDialParam.shutter);
 
-      await tester.tap(switchStopText('Tv'));
+      await tester.tap(proTrayText('Tv'));
       await tester.pumpAndSettle();
       expect(controller.state.exposureMode, ExposureMode.shutterPriority);
-      expect(oledPillText('SHUTTER'), findsOneWidget);
-      expect(oledPillText('ISO'), findsOneWidget);
-      expect(oledPillText('WB'), findsOneWidget);
-      expect(oledPillText('TINT'), findsOneWidget);
 
-      await tester.tap(switchStopText('Sv'));
+      await tester.tap(proTrayText('Sv'));
       await tester.pumpAndSettle();
       expect(controller.state.exposureMode, ExposureMode.isoPriority);
-      expect(oledPillText('SHUTTER'), findsOneWidget);
-      expect(oledPillText('ISO'), findsOneWidget);
-      expect(oledPillText('WB'), findsOneWidget);
-      expect(oledPillText('TINT'), findsOneWidget);
 
-      // Spin vertical Action KnurledDial while ISO is active
-      final isoBeforeSpin = controller.state.iso;
-      final actionDialFinder = find.byWidgetPredicate(
-        (w) => w is KnurledDial && w.axis == Axis.vertical,
-      );
-      expect(actionDialFinder, findsOneWidget);
-      await tester.drag(actionDialFinder, const Offset(0, -64));
+      await tester.tap(proTrayText('ISO'));
       await tester.pumpAndSettle();
-      expect(controller.state.iso, isNot(isoBeforeSpin));
+      expect(controller.state.activeDialParam, ActiveDialParam.iso);
 
-      // Return to Auto mode
-      await tester.tap(switchStopText('A'));
+      // Drag horizontal tick-ruler scrubber -> updates ISO
+      final isoBeforeScrub = controller.state.iso;
+      final scrubberFinder = find.byKey(const Key('pro_scrubber_ruler'));
+      expect(scrubberFinder, findsOneWidget);
+      await tester.drag(scrubberFinder, const Offset(60, 0));
+      await tester.pumpAndSettle();
+      expect(controller.state.iso, isNot(isoBeforeScrub));
+
+      await tester.tap(find.byKey(const Key('pro_mode_auto')));
       await tester.pumpAndSettle();
       expect(controller.state.exposureMode, ExposureMode.auto);
 
-      // 4. Switch PHOTO -> VIDEO -> shows 4K / 24p controls
-      expect(find.text('4K'), findsNothing);
-      expect(find.text('24p'), findsNothing);
+      // 4. Switch PHOTO <-> VIDEO -> verifies 4K & 24p controls appear when PRO is on
+      expect(proTrayText('4K'), findsNothing);
+      expect(proTrayText('24p'), findsNothing);
 
-      await tester.tap(switchStopText('VIDEO'));
+      await tester.tap(find.text('VIDEO'));
       await tester.pumpAndSettle();
       expect(controller.state.captureMode, CaptureMode.video);
-      expect(find.text('4K'), findsOneWidget);
-      expect(find.text('24p'), findsOneWidget);
+      expect(proTrayText('4K'), findsOneWidget);
+      expect(proTrayText('24p'), findsOneWidget);
 
-      await tester.tap(switchStopText('PHOTO'));
+      await tester.tap(find.text('PHOTO'));
       await tester.pumpAndSettle();
       expect(controller.state.captureMode, CaptureMode.photo);
-      expect(find.text('4K'), findsNothing);
-      expect(find.text('24p'), findsNothing);
+      expect(proTrayText('4K'), findsNothing);
+      expect(proTrayText('24p'), findsNothing);
 
-      // 5. Tap TactileShutterButton in synthetic sensor mode -> captures photo & shows PhotoReviewOverlay
+      // 5. Tap Shutter -> captures photo -> PhotoReviewOverlay -> Keep
       expect(controller.isSyntheticMode, isTrue);
       expect(controller.filmRoll, isEmpty);
 
-      await tester.tap(find.byType(TactileShutterButton));
+      await tester.tap(find.byKey(const Key('camera_shutter_button')));
       await tester.pump();
       await waitUntil(
         tester,
@@ -210,21 +198,17 @@ void main() {
 
       expect(controller.filmRoll.length, 1);
       expect(find.byType(PhotoReviewOverlay), findsOneWidget);
-      expect(find.text('CONTACT PRINT'), findsOneWidget);
       expect(find.text('Keep'), findsOneWidget);
       expect(find.text('Photo Lab'), findsOneWidget);
+      expect(find.text('Share'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
 
-      // Dismiss PhotoReviewOverlay cleanly via 'Keep'
       await tester.tap(find.text('Keep'));
       await tester.pumpAndSettle();
       expect(find.byType(PhotoReviewOverlay), findsNothing);
 
-      // 6. Navigate to GalleryScreen and verify captured photo card
-      final filmRollThumbFinder = find.byWidgetPredicate(
-        (w) => w.runtimeType.toString() == '_FilmRollThumbnailWindow',
-      );
-      expect(filmRollThumbFinder, findsOneWidget);
-      await tester.tap(filmRollThumbFinder);
+      // 6. Navigate to GalleryScreen
+      await tester.tap(find.byKey(const Key('camera_gallery_button')));
       await tester.pumpAndSettle();
 
       expect(find.byType(GalleryScreen), findsOneWidget);
@@ -300,7 +284,7 @@ void main() {
       expect(find.text('ASPECT RATIO'), findsOneWidget);
       expect(find.text('Flip Horizontal'), findsOneWidget);
 
-      // Pop PhotoLabScreen -> PhotoViewerScreen -> GalleryScreen -> CameraScreen
+      // Pop back to CameraScreen
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(find.byType(PhotoViewerScreen), findsOneWidget);
@@ -313,12 +297,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CameraScreen), findsOneWidget);
 
-      // 9. Navigate to StylesManagerScreen via Style popover
-      await tester.tap(find.byIcon(Icons.tune_rounded));
-      await tester.pumpAndSettle();
-      expect(find.text('Styles Manager & Import .cube LUT'), findsOneWidget);
-
-      await tester.tap(find.text('Styles Manager & Import .cube LUT'));
+      // 9. Navigate to StylesManagerScreen via FilterPresetStrip 'Manage' button
+      final manageFinder = find.descendant(
+        of: find.byType(FilterPresetStrip),
+        matching: find.text('Manage'),
+      );
+      expect(manageFinder, findsOneWidget);
+      await tester.tap(manageFinder);
       await tester.pumpAndSettle();
       expect(find.byType(StylesManagerScreen), findsOneWidget);
       expect(find.text('FILM STYLES & LUTS'), findsOneWidget);
@@ -327,40 +312,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CameraScreen), findsOneWidget);
 
-      // 10. Navigate to ColorwayStudioScreen
-      await tester.tap(find.byTooltip('Colorway Studio'));
-      await tester.pumpAndSettle();
-      expect(find.byType(ColorwayStudioScreen), findsOneWidget);
-      expect(find.text('COLORWAY STUDIO'), findsOneWidget);
-      expect(find.text('PRESETS & SAVED SKINS'), findsOneWidget);
-      expect(find.text('CUSTOM MIXER'), findsOneWidget);
-
-      await tester.tap(find.text('Graphite Pro'));
-      await tester.pumpAndSettle();
-      expect(controller.activeColorway.id, 'graphite_pro');
-
-      await tester.tap(find.byTooltip('Back'));
-      await tester.pumpAndSettle();
-      expect(find.byType(CameraScreen), findsOneWidget);
-
-      // 11. Navigate to ActivityHeatmapScreen
-      await tester.tap(find.byTooltip('Activity Heatmap'));
-      await tester.pumpAndSettle();
-      expect(find.byType(ActivityHeatmapScreen), findsOneWidget);
-      expect(find.text('SHOOTING LOG & STREAKS'), findsOneWidget);
-      expect(find.text('52-WEEK CONTRIBUTION GRID'), findsOneWidget);
-      expect(find.text('TOTAL SHOTS'), findsOneWidget);
-      expect(find.text('1 day'), findsWidgets);
-
-      await tester.tap(find.byTooltip('Back'));
-      await tester.pumpAndSettle();
-      expect(find.byType(CameraScreen), findsOneWidget);
-
-      // 12. Navigate to SettingsScreen
+      // 10. Navigate to SettingsScreen and check links to ColorwayStudioScreen & ActivityHeatmapScreen
       await tester.tap(find.byTooltip('Settings'));
       await tester.pumpAndSettle();
       expect(find.byType(SettingsScreen), findsOneWidget);
-      expect(find.text('KINETIK SETTINGS'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Pro Mode'), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('Respect Hardware Mute Switch'),
@@ -369,6 +326,42 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Respect Hardware Mute Switch'), findsOneWidget);
+
+      // Open ActivityHeatmapScreen from Settings
+      await tester.scrollUntilVisible(
+        find.text('Shooting Activity Log'),
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shooting Activity Log'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ActivityHeatmapScreen), findsOneWidget);
+      expect(find.text('SHOOTING LOG & STREAKS'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
+
+      // Open ColorwayStudioScreen from Settings
+      await tester.scrollUntilVisible(
+        find.text('Accent Theme'),
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Accent Theme'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ColorwayStudioScreen), findsOneWidget);
+      expect(find.text('COLORWAY STUDIO'), findsOneWidget);
+
+      await tester.tap(find.text('Graphite Pro'));
+      await tester.pumpAndSettle();
+      expect(controller.activeColorway.id, 'graphite_pro');
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('100% On-Device — Zero Cloud, Zero Ads, Zero Tracking'),
@@ -385,7 +378,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CameraScreen), findsOneWidget);
 
-      // 13. Clean widget tree & controller disposal
+      // 11. Clean widget tree & controller disposal
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       controller.dispose();
@@ -400,7 +393,7 @@ void main() {
   );
 
   testWidgets(
-    'Responsive layout check across compact (320x568) and wide (800x600) viewports with zero RenderFlex overflow',
+    'Responsive layout check across compact (320x568) and wide (800x600) viewports in Easy and Pro modes with zero RenderFlex overflow',
     (WidgetTester tester) async {
       for (final size in const [Size(320, 568), Size(800, 600)]) {
         SharedPreferences.setMockInitialValues({});
@@ -425,13 +418,20 @@ void main() {
           await tester.runAsync(() => controller.completeOnboarding());
           await tester.pumpAndSettle();
           expect(find.byType(CameraScreen), findsOneWidget);
+          expect(find.byType(ProControlTray), findsNothing);
+
+          // Toggle PRO mode on at this viewport size too
+          await tester.tap(find.byKey(const Key('camera_pro_toggle')));
+          await tester.pumpAndSettle();
+          expect(find.byType(ProControlTray), findsOneWidget);
 
           await tester.pumpWidget(const SizedBox());
           await tester.pumpAndSettle();
           expect(
             capturedErrors,
             isEmpty,
-            reason: 'Layout error at viewport $size',
+            reason:
+                'Layout error at viewport $size: ${capturedErrors.map((e) => e.exceptionAsString()).join('\n')}',
           );
         } finally {
           controller.dispose();

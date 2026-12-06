@@ -6,9 +6,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/engine/camera_controller.dart';
+import '../../core/lut/filter_thumbnail_cache.dart';
 import '../../core/lut/lut_texture_cache.dart';
 import '../../core/models/colorway.dart';
 import '../../core/models/film_style.dart';
+import '../../widgets/filter_preset_strip.dart';
 
 /// Tactile Film Styles & Recipes manager:
 /// - Reorder styles on the physical Style Dial
@@ -30,6 +32,12 @@ class StylesManagerScreen extends StatefulWidget {
 class _StylesManagerScreenState extends State<StylesManagerScreen> {
   final Set<String> _expandedIds = <String>{};
   bool _isBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FilterThumbnailCache.instance.prewarm(widget.controller.styles);
+  }
 
   static const List<int> _pipPalette = [
     0xFFFF6B2B,
@@ -74,6 +82,7 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
         '',
       );
       final imported = await widget.controller.importCubeLut(raw, cleanName);
+      FilterThumbnailCache.instance.prewarm([imported]);
       if (!mounted) return;
       setState(() {
         _expandedIds.add(imported.id);
@@ -153,7 +162,7 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
     final created = await showModalBottomSheet<FilmStyle>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF14161A),
+      backgroundColor: const Color(0xFF1C1C1E),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
@@ -165,6 +174,7 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
     if (created != null) {
       await widget.controller.addCustomStyle(created);
       await widget.controller.selectStyle(created.id);
+      FilterThumbnailCache.instance.prewarm([created]);
       if (mounted) {
         setState(() {
           _expandedIds.add(created.id);
@@ -219,10 +229,11 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
         final dialCount = widget.controller.dialStyles.length;
 
         return Scaffold(
-          backgroundColor: const Color(0xFF0D0E11),
+          backgroundColor: const Color(0xFF000000),
           appBar: AppBar(
-            backgroundColor: const Color(0xFF121418),
-            foregroundColor: const Color(0xFFF3F4F6),
+            backgroundColor: const Color(0xFF000000),
+            foregroundColor: const Color(0xFFFFFFFF),
+            surfaceTintColor: Colors.transparent,
             elevation: 0,
             title: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -252,7 +263,7 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF14161B),
+                  color: const Color(0xFF14161A),
                   border: Border(
                     bottom: BorderSide(
                       color: Colors.white.withValues(alpha: 0.08),
@@ -342,19 +353,19 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
                       key: ValueKey<String>(style.id),
                       margin: const EdgeInsets.only(bottom: 10),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF17191F),
-                        borderRadius: BorderRadius.circular(14),
+                        color: const Color(0xFF1C1C1E),
+                        borderRadius: BorderRadius.circular(16),
                         border: Border.all(
                           color: isActive
                               ? accent
-                              : Colors.white.withValues(alpha: 0.09),
+                              : Colors.white.withValues(alpha: 0.08),
                           width: isActive ? 1.5 : 1.0,
                         ),
                       ),
                       child: Column(
                         children: [
                           InkWell(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(16),
                             onTap: () {
                               setState(() {
                                 if (isExpanded) {
@@ -366,18 +377,18 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
                             },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 12,
+                                horizontal: 10,
+                                vertical: 11,
                               ),
                               child: Row(
                                 children: [
                                   ReorderableDragStartListener(
                                     index: index,
                                     child: const Padding(
-                                      padding: EdgeInsets.only(right: 10),
+                                      padding: EdgeInsets.only(right: 6),
                                       child: Icon(
                                         Icons.drag_indicator_rounded,
-                                        color: Color(0xFF6B7280),
+                                        color: Color(0xFF636366),
                                         size: 20,
                                       ),
                                     ),
@@ -385,29 +396,13 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
                                   GestureDetector(
                                     onTap: () =>
                                         widget.controller.selectStyle(style.id),
-                                    child: Container(
-                                      width: 16,
-                                      height: 16,
-                                      decoration: BoxDecoration(
-                                        color: style.pipColor,
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: isActive
-                                              ? Colors.white
-                                              : Colors.white
-                                                  .withValues(alpha: 0.25),
-                                          width: isActive ? 2.0 : 1.0,
-                                        ),
-                                        boxShadow: isActive
-                                            ? [
-                                                BoxShadow(
-                                                  color: style.pipColor
-                                                      .withValues(alpha: 0.6),
-                                                  blurRadius: 6,
-                                                ),
-                                              ]
-                                            : null,
-                                      ),
+                                    child: FilterThumbnailTile(
+                                      style: style,
+                                      size: 58,
+                                      borderRadius: 12,
+                                      selected: isActive,
+                                      accentColor: accent,
+                                      showCheckmark: isActive,
                                     ),
                                   ),
                                   const SizedBox(width: 12),
@@ -517,9 +512,9 @@ class _StylesManagerScreenState extends State<StylesManagerScreen> {
                             Container(
                               padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF111318),
+                                color: const Color(0xFF14161A),
                                 borderRadius: const BorderRadius.vertical(
-                                  bottom: Radius.circular(14),
+                                  bottom: Radius.circular(16),
                                 ),
                                 border: Border(
                                   top: BorderSide(

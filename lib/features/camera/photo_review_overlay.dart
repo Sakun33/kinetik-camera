@@ -6,6 +6,8 @@ import '../../core/engine/camera_controller.dart';
 import '../../core/engine/file_store.dart';
 import '../../core/models/photo_entry.dart';
 
+/// Clean Apple-style floating darkroom preview card shown immediately after
+/// capture when Quick Photo Review is enabled.
 class PhotoReviewOverlay extends StatelessWidget {
   const PhotoReviewOverlay({
     super.key,
@@ -30,7 +32,7 @@ class PhotoReviewOverlay extends StatelessWidget {
         ShareParams(
           files: [xfile],
           text:
-              '${entry.recipe.styleName} • ISO ${entry.iso} • ${entry.shutterDisplay}',
+              '${entry.shutterDisplay} · ISO ${entry.iso} · ${entry.recipe.styleName}',
         ),
       );
     } catch (_) {
@@ -58,18 +60,18 @@ class PhotoReviewOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorway = controller.activeColorway;
-    final accent = colorway.accentColor;
-    final imageProvider = FileStore.instance.imageProviderForPath(entry.renderedPath);
+    final accent = controller.activeColorway.accentColor;
+    final imageProvider =
+        FileStore.instance.imageProviderForPath(entry.renderedPath);
 
     return ColoredBox(
-      color: const Color(0x88050608),
+      color: const Color(0xB8000000),
       child: Center(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final maxW = constraints.maxWidth.clamp(160.0, 360.0);
+            final maxW = constraints.maxWidth.clamp(180.0, 390.0);
             final maxH = constraints.maxHeight;
-            final thumbHeight = (maxH * 0.42).clamp(64.0, 210.0);
+            final previewHeight = (maxH * 0.48).clamp(96.0, 310.0);
 
             return ConstrainedBox(
               constraints: BoxConstraints(
@@ -77,21 +79,21 @@ class PhotoReviewOverlay extends StatelessWidget {
                 maxHeight: maxH,
               ),
               child: Container(
-                width: (maxW - 20).clamp(140.0, 340.0),
-                margin: const EdgeInsets.all(10),
-                padding: const EdgeInsets.all(10),
+                width: (maxW - 24).clamp(160.0, 360.0),
+                margin: const EdgeInsets.all(12),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
                 decoration: BoxDecoration(
-                  color: const Color(0xF2121418),
-                  borderRadius: BorderRadius.circular(16),
+                  color: const Color(0xF5141518),
+                  borderRadius: BorderRadius.circular(22),
                   border: Border.all(
-                    color: accent.withValues(alpha: 0.65),
-                    width: 1.2,
+                    color: const Color(0x1EFFFFFF),
+                    width: 1.0,
                   ),
                   boxShadow: const [
                     BoxShadow(
-                      color: Color(0xCC000000),
-                      blurRadius: 20,
-                      offset: Offset(0, 8),
+                      color: Color(0xD9000000),
+                      blurRadius: 28,
+                      offset: Offset(0, 12),
                     ),
                   ],
                 ),
@@ -100,164 +102,181 @@ class PhotoReviewOverlay extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.55),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1F2126),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              entry.isVideo ? 'Video Saved' : 'Just Captured',
+                              style: const TextStyle(
+                                color: Color(0xFFF5F5F7),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          'CONTACT PRINT',
-                          style: TextStyle(
-                            color: accent,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.9,
+                          if (entry.hasRaw) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x1F5AC8FA),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: const Color(0x555AC8FA),
+                                ),
+                              ),
+                              child: const Text(
+                                'RAW',
+                                style: TextStyle(
+                                  color: Color(0xFF5AC8FA),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const Spacer(),
+                          IconButton(
+                            onPressed: () => controller.toggleFavorite(entry),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            tooltip: 'Favorite',
+                            icon: Icon(
+                              entry.isFavorite
+                                  ? Icons.star_rounded
+                                  : Icons.star_outline_rounded,
+                              size: 20,
+                              color: entry.isFavorite
+                                  ? const Color(0xFFFFD60A)
+                                  : const Color(0xFF9EA4B0),
+                            ),
                           ),
+                          IconButton(
+                            onPressed: controller.dismissPhotoReview,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            tooltip: 'Close',
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: Color(0xFF9EA4B0),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          height: previewHeight,
+                          color: const Color(0xFF000000),
+                          child: imageProvider != null
+                              ? Image(
+                                  image: imageProvider,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) =>
+                                      const _FallbackPreview(),
+                                )
+                              : const _FallbackPreview(),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      if (entry.hasRaw)
-                        Container(
+                      const SizedBox(height: 10),
+                      Center(
+                        child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 2,
+                            horizontal: 12,
+                            vertical: 6,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1F242D),
-                            borderRadius: BorderRadius.circular(5),
+                            color: const Color(0xFF1C1D22),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color(0x16FFFFFF),
+                            ),
                           ),
-                          child: const Text(
-                            'DNG',
-                            style: TextStyle(
-                              color: Color(0xFF5AC8FA),
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '${entry.shutterDisplay} · ISO ${entry.iso} · ${entry.recipe.styleName}',
+                              maxLines: 1,
+                              style: const TextStyle(
+                                color: Color(0xFFE5E5EA),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
                             ),
                           ),
                         ),
-                      const Spacer(),
-                      GestureDetector(
-                        onTap: () => controller.toggleFavorite(entry),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            entry.isFavorite
-                                ? Icons.star_rounded
-                                : Icons.star_outline_rounded,
-                            size: 18,
-                            color: entry.isFavorite
-                                ? const Color(0xFFFFD60A)
-                                : const Color(0xFF9EA4B0),
-                          ),
-                        ),
                       ),
-                      GestureDetector(
-                        onTap: controller.dismissPhotoReview,
-                        child: const Padding(
-                          padding: EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.close_rounded,
-                            size: 18,
-                            color: Color(0xFF9EA4B0),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _ReviewActionButton(
+                              key: const Key('review_keep_button'),
+                              icon: Icons.check_rounded,
+                              label: 'Keep',
+                              color: const Color(0xFF34C759),
+                              onTap: controller.dismissPhotoReview,
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ReviewActionButton(
+                              key: const Key('review_photo_lab_button'),
+                              icon: Icons.tune_rounded,
+                              label: 'Photo Lab',
+                              color: accent,
+                              onTap: () => _openPhotoLab(context),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ReviewActionButton(
+                              key: const Key('review_share_button'),
+                              icon: Icons.ios_share_rounded,
+                              label: 'Share',
+                              color: const Color(0xFF5AC8FA),
+                              onTap: () => _sharePhoto(context),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ReviewActionButton(
+                              key: const Key('review_delete_button'),
+                              icon: Icons.delete_outline_rounded,
+                              label: 'Delete',
+                              color: const Color(0xFFFF453A),
+                              onTap: _deleteEntry,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      height: thumbHeight,
-                      color: const Color(0xFF090A0D),
-                      child: imageProvider != null
-                          ? Image(
-                              image: imageProvider,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => const _FallbackThumb(),
-                            )
-                          : const _FallbackThumb(),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0A0B0E),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0x1EFFFFFF)),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        '${entry.recipe.styleName} • ISO ${entry.iso} • ${entry.shutterDisplay}',
-                        maxLines: 1,
-                        style: const TextStyle(
-                          color: Color(0xFFE9ECF2),
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _ReviewActionButton(
-                          icon: Icons.check_rounded,
-                          label: 'Keep',
-                          color: const Color(0xFF34C759),
-                          onTap: controller.dismissPhotoReview,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _ReviewActionButton(
-                          icon: Icons.tune_rounded,
-                          label: 'Photo Lab',
-                          color: accent,
-                          onTap: () => _openPhotoLab(context),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _ReviewActionButton(
-                          icon: Icons.ios_share_rounded,
-                          label: 'Share',
-                          color: const Color(0xFF5AC8FA),
-                          onTap: () => _sharePhoto(context),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: _ReviewActionButton(
-                          icon: Icons.delete_outline_rounded,
-                          label: 'Trash',
-                          color: const Color(0xFFFF453A),
-                          onTap: _deleteEntry,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
-        );
+            );
           },
         ),
       ),
@@ -265,8 +284,8 @@ class PhotoReviewOverlay extends StatelessWidget {
   }
 }
 
-class _FallbackThumb extends StatelessWidget {
-  const _FallbackThumb();
+class _FallbackPreview extends StatelessWidget {
+  const _FallbackPreview();
 
   @override
   Widget build(BuildContext context) {
@@ -275,18 +294,17 @@ class _FallbackThumb extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.camera_roll_outlined,
+            Icons.photo_outlined,
             color: Color(0xFF6B717D),
-            size: 28,
+            size: 30,
           ),
-          SizedBox(height: 4),
+          SizedBox(height: 6),
           Text(
-            'DEVELOPED NEGATIVE',
+            'Preview Ready',
             style: TextStyle(
-              color: Color(0xFF6B717D),
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
+              color: Color(0xFF8E8E93),
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ],
@@ -297,6 +315,7 @@ class _FallbackThumb extends StatelessWidget {
 
 class _ReviewActionButton extends StatelessWidget {
   const _ReviewActionButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.color,
@@ -310,30 +329,35 @@ class _ReviewActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1A1D23),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: color.withValues(alpha: 0.35)),
-        ),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
+    return Material(
+      color: const Color(0xFF1F2127),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: const Color(0x16FFFFFF),
+            ),
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 16, color: color),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                style: const TextStyle(
-                  color: Color(0xFFF2F4F8),
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
+              Icon(icon, size: 18, color: color),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    color: Color(0xFFF5F5F7),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],

@@ -6,9 +6,9 @@ import '../activity/activity_heatmap_screen.dart';
 import '../studio/colorway_studio_screen.dart';
 import '../styles/styles_manager_screen.dart';
 
-/// Tactile grouped settings screen covering Studio Shortcuts, Capture,
-/// Pro Video, Controls & Feel (including Respect Hardware Mute Switch),
-/// Composition & Aids, and Zero-Telemetry Privacy / Onboarding Replay.
+/// Clean Apple iOS grouped dark-mode settings screen covering Camera Mode,
+/// Composition & Pro Aids, Photo Quality, Video, Sounds & Haptics,
+/// Creative Tools, and On-Device Privacy.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
@@ -18,11 +18,11 @@ class SettingsScreen extends StatelessWidget {
   final KinetikCameraController controller;
 
   static const List<int> _peakingColors = [
-    0xFFFFD60A, // Amber Yellow
-    0xFFFF3B30, // Crimson Red
-    0xFF38BDF8, // Cyber Cyan
-    0xFF34C759, // Emerald
-    0xFFFFFFFF, // Pure White
+    0xFFFFD60A,
+    0xFFFF3B30,
+    0xFF38BDF8,
+    0xFF34C759,
+    0xFFFFFFFF,
   ];
 
   static const List<(int, String)> _reviewDurations = [
@@ -50,315 +50,48 @@ class SettingsScreen extends StatelessWidget {
         }
 
         return Scaffold(
-          backgroundColor: const Color(0xFF0C0D10),
+          backgroundColor: const Color(0xFF000000),
           appBar: AppBar(
-            backgroundColor: const Color(0xFF121418),
-            foregroundColor: const Color(0xFFF3F4F6),
+            backgroundColor: const Color(0xFF000000),
+            foregroundColor: const Color(0xFFFFFFFF),
+            surfaceTintColor: Colors.transparent,
             elevation: 0,
-            title: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'KINETIK SETTINGS',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.4,
-                  ),
-                ),
-                Text(
-                  'Capture Pipeline, Acoustics & Viewfinder Aids',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF9CA3AF),
-                  ),
-                ),
-              ],
+            title: const Text(
+              'Settings',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
             children: [
-              // 1. Studio Shortcuts
-              const _SettingsGroupHeader(title: 'STUDIO SHORTCUTS'),
-              const SizedBox(height: 8),
-              _ShortcutCard(
-                icon: Icons.palette_outlined,
-                title: 'Colorway Studio',
-                subtitle:
-                    '${colorway.name} · ${colorway.material.label} · ${s.stickerIds.length} stickers',
-                accentColor: accent,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          ColorwayStudioScreen(controller: controller),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 8),
-              _ShortcutCard(
-                icon: Icons.movie_filter_outlined,
-                title: 'Film Styles & .cube LUTs',
-                subtitle:
-                    'Active: ${controller.activeStyle.name} · ${controller.dialStyles.length} on dial',
-                accentColor: accent,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          StylesManagerScreen(controller: controller),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 8),
-              _ShortcutCard(
-                icon: Icons.grid_on_rounded,
-                title: 'Shooting Log & Activity Heatmap',
-                subtitle:
-                    '$totalShots shots logged across ${controller.activityCounts.length} active days',
-                accentColor: accent,
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          ActivityHeatmapScreen(controller: controller),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 22),
-
-              // 2. Capture
-              const _SettingsGroupHeader(title: 'CAPTURE'),
-              const SizedBox(height: 8),
+              // 1. CAMERA MODE
+              const _SettingsGroupHeader(title: 'CAMERA MODE'),
               _SettingsGroupCard(
                 children: [
-                  _ChipSelectorRow<ProcessingPipeline>(
-                    title: 'Processing Pipeline',
-                    subtitle: s.pipeline.description,
-                    options: ProcessingPipeline.values,
-                    selected: s.pipeline,
-                    labelOf: (p) => p.label,
-                    accentColor: accent,
-                    onSelected: (p) => update(s.copyWith(pipeline: p)),
-                  ),
-                  const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Save RAW (.DNG) Copy',
+                    title: 'Pro Mode',
                     subtitle:
-                        'Capture sensor DNG negative alongside graded JPEG when lens supports RAW',
-                    value: s.saveRawCopy,
+                        'Show manual shutter, ISO, RAW, and histogram controls',
+                    value: s.proModeEnabled,
                     accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(saveRawCopy: v)),
+                    onChanged: (v) => update(s.copyWith(proModeEnabled: v)),
                   ),
                   const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Max Sensor Resolution',
-                    subtitle: 'Use full native sensor dimensions for stills',
-                    value: s.maxResolution,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(maxResolution: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ChipSelectorRow<HdrMode>(
-                    title: 'Default HDR Mode',
+                    title: 'Show Filter Strip',
                     subtitle:
-                        'Highlight recovery & shadow latitude (${s.hdrMode.label})',
-                    options: HdrMode.values,
-                    selected: s.hdrMode,
-                    labelOf: (m) => m.label,
+                        'Display live film preset thumbnails above the shutter',
+                    value: s.showFiltersStrip,
                     accentColor: accent,
-                    onSelected: (m) => update(s.copyWith(hdrMode: m)),
+                    onChanged: (v) => update(s.copyWith(showFiltersStrip: v)),
                   ),
                   const _GroupDivider(),
-                  _ChipSelectorRow<CaptureAspectRatio>(
-                    title: 'Default Aspect Ratio',
-                    subtitle:
-                        'Live viewfinder crop frame & 1:1 rendered export ratio',
-                    options: CaptureAspectRatio.values,
-                    selected: s.aspectRatio,
-                    labelOf: (r) => r.label,
-                    accentColor: accent,
-                    onSelected: (r) => update(s.copyWith(aspectRatio: r)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Save to System "Kinetik" Album',
-                    subtitle:
-                        'Automatically export captured photos and videos to device gallery',
-                    value: s.saveToAlbum,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(saveToAlbum: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Mirror Front Camera',
-                    subtitle: 'Flip front-facing selfies horizontally on save',
-                    value: s.mirrorFrontCamera,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(mirrorFrontCamera: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Embed Film Recipe EXIF Tag',
-                    subtitle:
-                        'Store active Style, EV, and Grain recipe in JPEG EXIF UserComment',
-                    value: s.embedExifRecipe,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(embedExifRecipe: v)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 22),
-
-              // 3. Pro Video
-              const _SettingsGroupHeader(title: 'PRO VIDEO'),
-              const SizedBox(height: 8),
-              _SettingsGroupCard(
-                children: [
-                  _ChipSelectorRow<bool>(
-                    title: 'Default Video Resolution',
-                    subtitle: s.video4k
-                        ? '4K UHD (3840 × 2160)'
-                        : '1080p Full HD (1920 × 1080)',
-                    options: const [true, false],
-                    selected: s.video4k,
-                    labelOf: (is4k) => is4k ? '4K UHD' : '1080p HD',
-                    accentColor: accent,
-                    onSelected: (v) => update(s.copyWith(video4k: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ChipSelectorRow<int>(
-                    title: 'Video Frame Rate',
-                    subtitle:
-                        '24 fps cinema cadence, 30 fps standard, or 60 fps smooth motion',
-                    options: const [24, 30, 60],
-                    selected: s.videoFps,
-                    labelOf: (fps) => '$fps fps',
-                    accentColor: accent,
-                    onSelected: (fps) => update(s.copyWith(videoFps: fps)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Record Microphone Audio',
-                    subtitle: 'Capture stereo audio + live viewfinder peak meter',
-                    value: s.videoRecordAudio,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(videoRecordAudio: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Video Stabilization',
-                    subtitle: 'Enable optical/cinematic sensor stabilization',
-                    value: s.videoStabilization,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(videoStabilization: v)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 22),
-
-              // 4. Controls & Feel
-              const _SettingsGroupHeader(title: 'CONTROLS & FEEL'),
-              const SizedBox(height: 8),
-
-              // Prominent Respect Hardware Mute Switch feature card
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF171A22),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: accent.withValues(alpha: 0.55),
-                    width: 1.3,
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(9),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        Icons.volume_off_rounded,
-                        color: accent,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              const Text(
-                                'Respect Hardware Mute Switch',
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFFF9FAFB),
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: accent.withValues(alpha: 0.18),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  'STEALTH SAFE',
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 0.8,
-                                    color: accent,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Automatically silences shutter, knurled dial ticks, and focus clicks whenever your device silent/ringer switch is muted.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Color(0xFFB4BCC8),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Switch.adaptive(
-                      value: s.respectHardwareMute,
-                      activeTrackColor: accent,
-                      onChanged: (v) =>
-                          update(s.copyWith(respectHardwareMute: v)),
-                    ),
-                  ],
-                ),
-              ),
-
-              _SettingsGroupCard(
-                children: [
                   _ChipSelectorRow<(int, String)>(
-                    title: 'Photo Review Duration',
-                    subtitle:
-                        'Show darkroom quick-review card immediately after capture',
+                    title: 'Quick Photo Review',
+                    subtitle: 'Show a brief preview immediately after shooting',
                     options: _reviewDurations,
                     selected: _reviewDurations.firstWhere(
                       (item) => item.$1 == s.photoReviewSeconds,
@@ -369,122 +102,17 @@ class SettingsScreen extends StatelessWidget {
                     onSelected: (item) =>
                         update(s.copyWith(photoReviewSeconds: item.$1)),
                   ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Preserve Settings Across Launches',
-                    subtitle:
-                        'Restore last Style, Colorway, and camera controls on startup',
-                    value: s.preserveSettingsAcrossLaunch,
-                    accentColor: accent,
-                    onChanged: (v) =>
-                        update(s.copyWith(preserveSettingsAcrossLaunch: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Volume Button Shutter',
-                    subtitle:
-                        'Press physical volume keys to release shutter or toggle recording',
-                    value: s.volumeButtonShutter,
-                    accentColor: accent,
-                    onChanged: (v) =>
-                        update(s.copyWith(volumeButtonShutter: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Keep Screen Awake',
-                    subtitle:
-                        'Prevent display sleep while viewfinder is open',
-                    value: s.keepScreenAwake,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(keepScreenAwake: v)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Mechanical Camera Sounds',
-                    subtitle:
-                        'Play authentic acoustic shutter, dial detent, and lens clunk audio',
-                    value: s.soundsEnabled,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(soundsEnabled: v)),
-                  ),
-                  const _GroupDivider(),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Acoustic Sound Volume',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFFF3F4F6),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${(s.soundVolume * 100).round()}%',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: accent,
-                              ),
-                            ),
-                          ],
-                        ),
-                        Slider(
-                          value: s.soundVolume.clamp(0.0, 1.0),
-                          min: 0.0,
-                          max: 1.0,
-                          activeColor: accent,
-                          inactiveColor: const Color(0xFF282C36),
-                          onChanged: s.soundsEnabled
-                              ? (v) => update(s.copyWith(soundVolume: v))
-                              : null,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const _GroupDivider(),
-                  _ChipSelectorRow<SoundPack>(
-                    title: 'Mechanical Sound Pack',
-                    subtitle: 'Acoustic character for shutter and dial ticks',
-                    options: SoundPack.values,
-                    selected: s.soundPack,
-                    labelOf: (pack) => pack.label,
-                    accentColor: accent,
-                    onSelected: (pack) => update(s.copyWith(soundPack: pack)),
-                  ),
-                  const _GroupDivider(),
-                  _ToggleTile(
-                    title: 'Tactile Haptic Feedback',
-                    subtitle:
-                        'Micro-detent vibrations on dials, switches, and focus ring',
-                    value: s.hapticsEnabled,
-                    accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(hapticsEnabled: v)),
-                  ),
                 ],
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 24),
 
-              // 5. Composition & Aids
-              const _SettingsGroupHeader(title: 'COMPOSITION & AIDS'),
-              const SizedBox(height: 8),
+              // 2. COMPOSITION & PRO AIDS
+              const _SettingsGroupHeader(title: 'COMPOSITION & PRO AIDS'),
               _SettingsGroupCard(
                 children: [
                   _ChipSelectorRow<GridOverlayType>(
                     title: 'Grid Overlay',
-                    subtitle: 'Framing guide inside the optical viewfinder',
+                    subtitle: 'Framing guide inside the viewfinder',
                     options: GridOverlayType.values,
                     selected: s.gridType,
                     labelOf: (g) => g.label,
@@ -493,18 +121,16 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Dual-Axis Horizon Level',
-                    subtitle:
-                        'Pitch & roll indicator snapping emerald within ±1°',
+                    title: 'Horizon Level',
+                    subtitle: 'Level guide that turns green when flat',
                     value: s.showHorizonLevel,
                     accentColor: accent,
                     onChanged: (v) => update(s.copyWith(showHorizonLevel: v)),
                   ),
                   const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Live RGB + Luma Histogram',
-                    subtitle:
-                        'Recessed OLED telemetry display with highlight/shadow clip LEDs',
+                    title: 'Live Histogram',
+                    subtitle: 'Brightness and color balance graph',
                     value: s.showHistogram,
                     accentColor: accent,
                     onChanged: (v) => update(s.copyWith(showHistogram: v)),
@@ -512,8 +138,7 @@ class SettingsScreen extends StatelessWidget {
                   const _GroupDivider(),
                   _ToggleTile(
                     title: 'Focus Peaking',
-                    subtitle:
-                        'Highlight sharp in-focus edges via Sobel GPU pass',
+                    subtitle: 'Highlight sharp in-focus edges in color',
                     value: s.focusPeakingEnabled,
                     accentColor: accent,
                     onChanged: (v) =>
@@ -521,7 +146,7 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   if (s.focusPeakingEnabled)
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
                       child: Wrap(
                         alignment: WrapAlignment.spaceBetween,
                         crossAxisAlignment: WrapCrossAlignment.center,
@@ -531,18 +156,19 @@ class SettingsScreen extends StatelessWidget {
                           const Text(
                             'Peaking Color',
                             style: TextStyle(
-                              fontSize: 12.5,
-                              color: Color(0xFF9CA3AF),
-                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              color: Color(0xFF8E8E93),
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
                           Wrap(
-                            spacing: 8,
+                            spacing: 10,
                             children: [
                               for (final hex in _peakingColors)
                                 GestureDetector(
                                   onTap: () => update(
-                                      s.copyWith(peakingColorHex: hex)),
+                                    s.copyWith(peakingColorHex: hex),
+                                  ),
                                   child: Container(
                                     width: 24,
                                     height: 24,
@@ -554,9 +180,8 @@ class SettingsScreen extends StatelessWidget {
                                             ? Colors.white
                                             : Colors.white
                                                 .withValues(alpha: 0.25),
-                                        width: s.peakingColorHex == hex
-                                            ? 2.4
-                                            : 1.0,
+                                        width:
+                                            s.peakingColorHex == hex ? 2.4 : 1,
                                       ),
                                     ),
                                   ),
@@ -568,37 +193,234 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Exposure Zebra Stripes',
-                    subtitle:
-                        'Diagonal clipping warnings on blown highlights & crushed shadows',
+                    title: 'Overexposure Zebra',
+                    subtitle: 'Show stripes on clipped bright highlights',
                     value: s.zebraEnabled,
                     accentColor: accent,
                     onChanged: (v) => update(s.copyWith(zebraEnabled: v)),
                   ),
+                ],
+              ),
+              const SizedBox(height: 24),
+
+              // 3. PHOTO QUALITY
+              const _SettingsGroupHeader(title: 'PHOTO QUALITY'),
+              _SettingsGroupCard(
+                children: [
+                  _ChipSelectorRow<CaptureAspectRatio>(
+                    title: 'Aspect Ratio',
+                    subtitle: 'Frame proportion for captured photos',
+                    options: CaptureAspectRatio.values,
+                    selected: s.aspectRatio,
+                    labelOf: (r) => r.label,
+                    accentColor: accent,
+                    onSelected: (r) => update(s.copyWith(aspectRatio: r)),
+                  ),
                   const _GroupDivider(),
                   _ToggleTile(
-                    title: 'Focus Magnifier Loupe',
+                    title: 'Save RAW (DNG)',
                     subtitle:
-                        '2.5× optical inspection loupe while dragging manual focus ring',
-                    value: s.showMagnifierLoupe,
+                        'Keep an uncompressed DNG negative alongside JPEG when supported',
+                    value: s.saveRawCopy,
                     accentColor: accent,
-                    onChanged: (v) => update(s.copyWith(showMagnifierLoupe: v)),
+                    onChanged: (v) => update(s.copyWith(saveRawCopy: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ChipSelectorRow<HdrMode>(
+                    title: 'HDR Mode',
+                    subtitle: 'Balance bright skies and deep shadows',
+                    options: HdrMode.values,
+                    selected: s.hdrMode,
+                    labelOf: (m) => m.label,
+                    accentColor: accent,
+                    onSelected: (m) => update(s.copyWith(hdrMode: m)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Mirror Front Camera',
+                    subtitle: 'Flip selfies horizontally to match the preview',
+                    value: s.mirrorFrontCamera,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(mirrorFrontCamera: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Embed Film Recipe EXIF',
+                    subtitle: 'Store the active film look in photo metadata',
+                    value: s.embedExifRecipe,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(embedExifRecipe: v)),
                   ),
                 ],
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 24),
 
-              // 6. About & Privacy
-              const _SettingsGroupHeader(title: 'ABOUT & PRIVACY'),
-              const SizedBox(height: 8),
+              // 4. VIDEO
+              const _SettingsGroupHeader(title: 'VIDEO'),
+              _SettingsGroupCard(
+                children: [
+                  _ToggleTile(
+                    title: '4K Video',
+                    subtitle: s.video4k
+                        ? 'Recording in 4K UHD (3840 × 2160)'
+                        : 'Recording in 1080p Full HD',
+                    value: s.video4k,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(video4k: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ChipSelectorRow<int>(
+                    title: 'Frame Rate',
+                    subtitle:
+                        '24 fps cinema look, 30 fps standard, 60 fps extra smooth',
+                    options: const [24, 30, 60],
+                    selected: s.videoFps,
+                    labelOf: (fps) => '$fps fps',
+                    accentColor: accent,
+                    onSelected: (fps) => update(s.copyWith(videoFps: fps)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Record Audio',
+                    subtitle: 'Capture microphone sound while recording video',
+                    value: s.videoRecordAudio,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(videoRecordAudio: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Video Stabilization',
+                    subtitle: 'Reduce handheld shake during video recording',
+                    value: s.videoStabilization,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(videoStabilization: v)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+
+              // 5. SOUNDS & HAPTICS
+              const _SettingsGroupHeader(title: 'SOUNDS & HAPTICS'),
+              _SettingsGroupCard(
+                children: [
+                  _ToggleTile(
+                    title: 'Shutter Sounds',
+                    subtitle: 'Play mechanical shutter and dial click audio',
+                    value: s.soundsEnabled,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(soundsEnabled: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ChipSelectorRow<SoundPack>(
+                    title: 'Sound Pack',
+                    subtitle: 'Acoustic character for shutter and dial ticks',
+                    options: SoundPack.values,
+                    selected: s.soundPack,
+                    labelOf: (pack) => pack.label,
+                    accentColor: accent,
+                    onSelected: (pack) => update(s.copyWith(soundPack: pack)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Respect Hardware Mute Switch',
+                    subtitle:
+                        'Silence shutter and dial clicks when your device is muted',
+                    value: s.respectHardwareMute,
+                    accentColor: accent,
+                    onChanged: (v) =>
+                        update(s.copyWith(respectHardwareMute: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Haptics',
+                    subtitle: 'Subtle tactile taps on dials and buttons',
+                    value: s.hapticsEnabled,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(hapticsEnabled: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Volume Button Shutter',
+                    subtitle:
+                        'Press volume keys to take a photo or toggle video',
+                    value: s.volumeButtonShutter,
+                    accentColor: accent,
+                    onChanged: (v) =>
+                        update(s.copyWith(volumeButtonShutter: v)),
+                  ),
+                  const _GroupDivider(),
+                  _ToggleTile(
+                    title: 'Keep Screen Awake',
+                    subtitle:
+                        'Prevent screen sleep while the viewfinder is open',
+                    value: s.keepScreenAwake,
+                    accentColor: accent,
+                    onChanged: (v) => update(s.copyWith(keepScreenAwake: v)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+
+              // 6. CREATIVE TOOLS
+              const _SettingsGroupHeader(title: 'CREATIVE TOOLS'),
+              _SettingsGroupCard(
+                children: [
+                  _NavigationRow(
+                    icon: Icons.movie_filter_rounded,
+                    title: 'Film Presets & .cube LUTs',
+                    subtitle:
+                        'Active: ${controller.activeStyle.name} · ${controller.dialStyles.length} visible',
+                    accentColor: accent,
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              StylesManagerScreen(controller: controller),
+                        ),
+                      );
+                    },
+                  ),
+                  const _GroupDivider(),
+                  _NavigationRow(
+                    icon: Icons.grid_view_rounded,
+                    title: 'Shooting Activity Log',
+                    subtitle:
+                        '$totalShots shots across ${controller.activityCounts.length} active days',
+                    accentColor: accent,
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              ActivityHeatmapScreen(controller: controller),
+                        ),
+                      );
+                    },
+                  ),
+                  const _GroupDivider(),
+                  _NavigationRow(
+                    icon: Icons.palette_rounded,
+                    title: 'Accent Theme',
+                    subtitle: '${colorway.name} · ${colorway.material.label}',
+                    accentColor: accent,
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              ColorwayStudioScreen(controller: controller),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+
+              // Privacy & Onboarding Footer
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF15171D),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.08),
-                  ),
+                  color: const Color(0xFF1C1C1E),
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -606,7 +428,7 @@ class SettingsScreen extends StatelessWidget {
                     Row(
                       children: [
                         Icon(
-                          Icons.verified_user_outlined,
+                          Icons.verified_user_rounded,
                           color: accent,
                           size: 20,
                         ),
@@ -616,8 +438,8 @@ class SettingsScreen extends StatelessWidget {
                             '100% On-Device — Zero Cloud, Zero Ads, Zero Tracking',
                             style: TextStyle(
                               fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFFF9FAFB),
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFFFFFFF),
                             ),
                           ),
                         ),
@@ -625,11 +447,11 @@ class SettingsScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'Kinetik Camera processes every frame, 3D LUT, DNG negative, and EXIF film recipe locally on your hardware. No telemetry, no analytics SDKs, and no cloud uploads leave your device.',
+                      'All film LUTs, RAW processing, and photo edits run locally on your device. Nothing is uploaded or tracked.',
                       style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.45,
-                        color: Color(0xFF9CA3AF),
+                        fontSize: 13,
+                        height: 1.4,
+                        color: Color(0xFF8E8E93),
                       ),
                     ),
                     const SizedBox(height: 14),
@@ -644,11 +466,10 @@ class SettingsScreen extends StatelessWidget {
                           }
                         },
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFFF3F4F6),
-                          side: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.2),
-                          ),
+                          foregroundColor: const Color(0xFFFFFFFF),
+                          side: const BorderSide(color: Color(0xFF3A3A3C)),
                           padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: const StadiumBorder(),
                         ),
                         icon: const Icon(Icons.replay_rounded, size: 18),
                         label: const Text('Replay Onboarding Tour'),
@@ -673,14 +494,14 @@ class _SettingsGroupHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.only(left: 14, bottom: 8),
       child: Text(
         title,
         style: const TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 1.4,
-          color: Color(0xFF9CA3AF),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+          color: Color(0xFF8E8E93),
         ),
       ),
     );
@@ -696,13 +517,15 @@ class _SettingsGroupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF15171D),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        color: const Color(0xFF1C1C1E),
+        borderRadius: BorderRadius.circular(14),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
       ),
     );
   }
@@ -713,16 +536,17 @@ class _GroupDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Divider(
+    return const Divider(
       height: 1,
-      thickness: 1,
-      color: Colors.white.withValues(alpha: 0.06),
+      thickness: 0.6,
+      indent: 16,
+      color: Color(0xFF2C2C2E),
     );
   }
 }
 
-class _ShortcutCard extends StatelessWidget {
-  const _ShortcutCard({
+class _NavigationRow extends StatelessWidget {
+  const _NavigationRow({
     required this.icon,
     required this.title,
     required this.subtitle,
@@ -738,60 +562,52 @@ class _ShortcutCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF15171D),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: accentColor, size: 20),
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: accentColor.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(9),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFFF9FAFB),
-                      ),
+              child: Icon(icon, color: accentColor, size: 19),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFFFFFFFF),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF9CA3AF),
-                      ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xFF8E8E93),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const Icon(
-                Icons.chevron_right_rounded,
-                color: Color(0xFF6B7280),
-              ),
-            ],
-          ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: Color(0xFF636366),
+            ),
+          ],
         ),
       ),
     );
@@ -818,7 +634,7 @@ class _ToggleTile extends StatelessWidget {
     return InkWell(
       onTap: () => onChanged(!value),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
           children: [
             Expanded(
@@ -828,23 +644,23 @@ class _ToggleTile extends StatelessWidget {
                   Text(
                     title,
                     style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFFF3F4F6),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFFFFFFFF),
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     subtitle,
                     style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Color(0xFF9CA3AF),
+                      fontSize: 12.5,
+                      color: Color(0xFF8E8E93),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 12),
             Switch.adaptive(
               value: value,
               activeTrackColor: accentColor,
@@ -878,25 +694,29 @@ class _ChipSelectorRow<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final selectedFg = accentColor.computeLuminance() > 0.55
+        ? const Color(0xFF000000)
+        : const Color(0xFFFFFFFF);
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             title,
             style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFFF3F4F6),
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+              color: Color(0xFFFFFFFF),
             ),
           ),
           const SizedBox(height: 2),
           Text(
             subtitle,
             style: const TextStyle(
-              fontSize: 11.5,
-              color: Color(0xFF9CA3AF),
+              fontSize: 12.5,
+              color: Color(0xFF8E8E93),
             ),
           ),
           const SizedBox(height: 10),
@@ -907,7 +727,16 @@ class _ChipSelectorRow<T> extends StatelessWidget {
               for (final option in options)
                 ChoiceChip(
                   selected: option == selected,
-                  selectedColor: accentColor.withValues(alpha: 0.24),
+                  selectedColor: accentColor,
+                  backgroundColor: const Color(0xFF2C2C2E),
+                  side: BorderSide.none,
+                  labelStyle: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: option == selected
+                        ? selectedFg
+                        : const Color(0xFFE5E5EA),
+                  ),
                   label: Text(labelOf(option)),
                   onSelected: (_) => onSelected(option),
                 ),
