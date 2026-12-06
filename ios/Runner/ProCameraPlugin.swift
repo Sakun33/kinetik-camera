@@ -1,8 +1,10 @@
 import AVFoundation
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Flutter
 import Foundation
+import Metal
 import UIKit
 
 final class ProCameraPlugin: NSObject,
@@ -33,6 +35,40 @@ final class ProCameraPlugin: NSObject,
     private var latestPixelBuffer: CVPixelBuffer?
     private let bufferLock = NSLock()
 
+    // Live Metal CoreImage LUT & color grading pipeline
+    private lazy var ciContext: CIContext = {
+        if let dev = MTLCreateSystemDefaultDevice() {
+            return CIContext(
+                mtlDevice: dev,
+                options: [.workingColorSpace: NSNull(), .cacheIntermediates: false]
+            )
+        }
+        return CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+    }()
+    private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    // Recycled downscaled BGRA pool (videoOutputQueue-confined)
+    private var outputPool: CVPixelBufferPool?
+    private var outputPoolWidth: Int = 0
+    private var outputPoolHeight: Int = 0
+
+    // Live look state & 3D LUT cache
+    private struct LiveLookParams {
+        var lutKey: String = "zero"
+        var lutSize: Int = 33
+        var intensity: Double = 0.0
+        var contrast: Double = 1.0
+        var saturation: Double = 1.0
+        var temperature: Double = 0.0
+        var tint: Double = 0.0
+        var vignette: Double = 0.0
+        var highlights: Double = 0.0
+        var shadows: Double = 0.0
+    }
+    private let lookLock = NSLock()
+    private var lutCubeCache: [String: Data] = [:]
+    private var activeLook = LiveLookParams()
+
     private var discoveredLenses: [[String: Any]] = []
     private var devicesById: [String: AVCaptureDevice] = [:]
     private var currentLensId: String = ""
@@ -52,6 +88,7 @@ final class ProCameraPlugin: NSObject,
     private var baselineExposureProduct: Double?
 
     // Telemetry state
+    private var telemetryEnabled: Bool = false
     private var frameCounter: Int = 0
     private var lastSceneLuma: Double = 0.45
 
@@ -163,6 +200,11 @@ final class ProCameraPlugin: NSObject,
                 guard let self = self else { return }
                 if self.session.isRunning {
                     self.session.stopRunning()
+                }
+                self.videoOutputQueue.async { [weak self] in
+                    self?.outputPool = nil
+                    self?.outputPoolWidth = 0
+                    self?.outputPoolHeight = 0
                 }
                 DispatchQueue.main.async {
                     self.audioMeterTimer?.invalidate()
@@ -290,6 +332,52 @@ final class ProCameraPlugin: NSObject,
             DispatchQueue.main.async {
                 UIApplication.shared.isIdleTimerDisabled = enabled
             }
+            result(nil)
+
+        case "setLiveLook":
+            let lutKey = (args?["lutKey"] as? String) ?? "zero"
+            let rawLutSize = (args?["lutSize"] as? Int) ?? (args?["lutSize"] as? NSNumber)?.intValue ?? 33
+            let lutSize = max(2, rawLutSize)
+            let intensity = (args?["intensity"] as? Double) ?? (args?["intensity"] as? NSNumber)?.doubleValue ?? 0.0
+            let contrast = (args?["contrast"] as? Double) ?? (args?["contrast"] as? NSNumber)?.doubleValue ?? 1.0
+            let saturation = (args?["saturation"] as? Double) ?? (args?["saturation"] as? NSNumber)?.doubleValue ?? 1.0
+            let temperature = (args?["temperature"] as? Double) ?? (args?["temperature"] as? NSNumber)?.doubleValue ?? 0.0
+            let tint = (args?["tint"] as? Double) ?? (args?["tint"] as? NSNumber)?.doubleValue ?? 0.0
+            let vignette = (args?["vignette"] as? Double) ?? (args?["vignette"] as? NSNumber)?.doubleValue ?? 0.0
+            let highlights = (args?["highlights"] as? Double) ?? (args?["highlights"] as? NSNumber)?.doubleValue ?? 0.0
+            let shadows = (args?["shadows"] as? Double) ?? (args?["shadows"] as? NSNumber)?.doubleValue ?? 0.0
+
+            let expectedBytes = lutSize * lutSize * lutSize * 4 * MemoryLayout<Float>.size
+            var uploadedCube: Data?
+            if let typed = args?["lutRgba"] as? FlutterStandardTypedData,
+               typed.data.count == expectedBytes {
+                uploadedCube = typed.data
+            }
+
+            lookLock.lock()
+            if let cube = uploadedCube {
+                lutCubeCache[lutKey] = cube
+            }
+            activeLook = LiveLookParams(
+                lutKey: lutKey,
+                lutSize: lutSize,
+                intensity: intensity,
+                contrast: contrast,
+                saturation: saturation,
+                temperature: temperature,
+                tint: tint,
+                vignette: vignette,
+                highlights: highlights,
+                shadows: shadows
+            )
+            lookLock.unlock()
+            result(true)
+
+        case "setTelemetryEnabled":
+            let enabled = (args?["enabled"] as? Bool) ?? false
+            stateLock.lock()
+            telemetryEnabled = enabled
+            stateLock.unlock()
             result(nil)
 
         default:
@@ -545,8 +633,8 @@ final class ProCameraPlugin: NSObject,
 
         let payload: [String: Any] = [
             "textureId": tid,
-            "previewWidth": 1080,
-            "previewHeight": 1440,
+            "previewWidth": 810,
+            "previewHeight": 1080,
             "activeLensId": currentLensId,
             "lenses": discoveredLenses,
             "isoMin": isoMin,
@@ -739,7 +827,153 @@ final class ProCameraPlugin: NSObject,
         }
     }
 
-    // MARK: - Live Video Frame + Histogram Telemetry
+    // MARK: - Live Video Frame + Metal CoreImage LUT Pipeline + Histogram Telemetry
+
+    private func acquireOutputPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        if outputPool == nil || outputPoolWidth != width || outputPoolHeight != height {
+            outputPool = nil
+            outputPoolWidth = 0
+            outputPoolHeight = 0
+
+            let pixelBufferAttributes: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            ]
+            let poolAttributes: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 4,
+            ]
+            var newPool: CVPixelBufferPool?
+            let status = CVPixelBufferPoolCreate(
+                kCFAllocatorDefault,
+                poolAttributes as CFDictionary,
+                pixelBufferAttributes as CFDictionary,
+                &newPool
+            )
+            guard status == kCVReturnSuccess, let createdPool = newPool else {
+                return nil
+            }
+            outputPool = createdPool
+            outputPoolWidth = width
+            outputPoolHeight = height
+        }
+
+        guard let pool = outputPool else { return nil }
+        var outBuffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outBuffer)
+        guard status == kCVReturnSuccess else { return nil }
+        return outBuffer
+    }
+
+    private func renderLiveLookIfPossible(_ pb: CVPixelBuffer) -> CVPixelBuffer {
+        let inW = CVPixelBufferGetWidth(pb)
+        let inH = CVPixelBufferGetHeight(pb)
+        guard inW > 0, inH > 0 else { return pb }
+
+        let maxLongEdge = 1080.0
+        let longEdge = Double(max(inW, inH))
+        let scale = longEdge > maxLongEdge ? (maxLongEdge / longEdge) : 1.0
+        let outW = min(1080, max(2, Int((Double(inW) * scale / 2.0).rounded()) * 2))
+        let outH = min(1080, max(2, Int((Double(inH) * scale / 2.0).rounded()) * 2))
+
+        guard let outPb = acquireOutputPixelBuffer(width: outW, height: outH) else {
+            return pb
+        }
+
+        let targetRect = CGRect(x: 0, y: 0, width: outW, height: outH)
+        let scaleX = CGFloat(outW) / CGFloat(inW)
+        let scaleY = CGFloat(outH) / CGFloat(inH)
+        var currentImage = CIImage(cvPixelBuffer: pb)
+            .clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+            .cropped(to: targetRect)
+
+        lookLock.lock()
+        let look = activeLook
+        let cubeData = lutCubeCache[look.lutKey]
+        lookLock.unlock()
+
+        let expectedCubeBytes = look.lutSize * look.lutSize * look.lutSize * 4 * MemoryLayout<Float>.size
+        if look.lutKey != "zero",
+           look.intensity > 0.001,
+           look.lutSize >= 2,
+           let cube = cubeData,
+           cube.count == expectedCubeBytes,
+           let cubeFilter = CIFilter(name: "CIColorCube") {
+            cubeFilter.setValue(currentImage, forKey: kCIInputImageKey)
+            cubeFilter.setValue(look.lutSize, forKey: "inputCubeDimension")
+            cubeFilter.setValue(cube, forKey: "inputCubeData")
+            if let lutted = cubeFilter.outputImage?.cropped(to: targetRect) {
+                if look.intensity < 0.999,
+                   let dissolve = CIFilter(name: "CIDissolveTransition") {
+                    dissolve.setValue(currentImage, forKey: kCIInputImageKey)
+                    dissolve.setValue(lutted, forKey: kCIInputTargetImageKey)
+                    dissolve.setValue(look.intensity, forKey: kCIInputTimeKey)
+                    if let blended = dissolve.outputImage?.cropped(to: targetRect) {
+                        currentImage = blended
+                    } else {
+                        currentImage = lutted
+                    }
+                } else {
+                    currentImage = lutted
+                }
+            }
+        }
+
+        if abs(look.contrast - 1.0) > 0.002 || abs(look.saturation - 1.0) > 0.002,
+           let colorControls = CIFilter(name: "CIColorControls") {
+            colorControls.setValue(currentImage, forKey: kCIInputImageKey)
+            colorControls.setValue(look.contrast, forKey: kCIInputContrastKey)
+            colorControls.setValue(look.saturation, forKey: kCIInputSaturationKey)
+            if let out = colorControls.outputImage?.cropped(to: targetRect) {
+                currentImage = out
+            }
+        }
+
+        if abs(look.temperature) > 0.002 || abs(look.tint) > 0.002,
+           let tempTint = CIFilter(name: "CITemperatureAndTint") {
+            tempTint.setValue(currentImage, forKey: kCIInputImageKey)
+            tempTint.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+            tempTint.setValue(
+                CIVector(x: 6500 - CGFloat(look.temperature) * 2200, y: CGFloat(look.tint) * 80),
+                forKey: "inputTargetNeutral"
+            )
+            if let out = tempTint.outputImage?.cropped(to: targetRect) {
+                currentImage = out
+            }
+        }
+
+        if abs(look.highlights) > 0.002 || abs(look.shadows) > 0.002,
+           let hsAdjust = CIFilter(name: "CIHighlightShadowAdjust") {
+            let highlightAmount = min(1.0, max(0.2, 1.0 + look.highlights * 0.75))
+            let shadowAmount = look.shadows * 0.6
+            hsAdjust.setValue(currentImage, forKey: kCIInputImageKey)
+            hsAdjust.setValue(highlightAmount, forKey: "inputHighlightAmount")
+            hsAdjust.setValue(shadowAmount, forKey: "inputShadowAmount")
+            if let out = hsAdjust.outputImage?.cropped(to: targetRect) {
+                currentImage = out
+            }
+        }
+
+        if look.vignette > 0.002,
+           let vignetteFilter = CIFilter(name: "CIVignette") {
+            vignetteFilter.setValue(currentImage, forKey: kCIInputImageKey)
+            vignetteFilter.setValue(look.vignette * 1.4, forKey: kCIInputIntensityKey)
+            vignetteFilter.setValue(1.5, forKey: kCIInputRadiusKey)
+            if let out = vignetteFilter.outputImage?.cropped(to: targetRect) {
+                currentImage = out
+            }
+        }
+
+        guard !currentImage.extent.isEmpty else {
+            return pb
+        }
+
+        ciContext.render(currentImage, to: outPb, bounds: targetRect, colorSpace: srgbColorSpace)
+        return outPb
+    }
 
     func captureOutput(
         _ output: AVCaptureOutput,
@@ -747,27 +981,24 @@ final class ProCameraPlugin: NSObject,
         from connection: AVCaptureConnection
     ) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let finalBuffer = renderLiveLookIfPossible(pb)
+
         bufferLock.lock()
-        latestPixelBuffer = pb
+        latestPixelBuffer = finalBuffer
         bufferLock.unlock()
 
         stateLock.lock()
         let tid = textureId
+        let shouldEmitTelemetry = telemetryEnabled
         stateLock.unlock()
+
         if tid >= 0 {
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.stateLock.lock()
-                let currentTid = self.textureId
-                self.stateLock.unlock()
-                guard currentTid >= 0 else { return }
-                self.textureRegistry.textureFrameAvailable(currentTid)
-            }
+            textureRegistry.textureFrameAvailable(tid)
         }
 
         frameCounter += 1
-        if frameCounter % 4 == 0 {
-            analyzeHistogramAndEmit(pb)
+        if shouldEmitTelemetry && frameCounter % 10 == 0 {
+            analyzeHistogramAndEmit(finalBuffer)
         }
     }
 

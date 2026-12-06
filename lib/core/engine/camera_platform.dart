@@ -392,4 +392,37 @@ class CameraPlatform {
       'enabled': enabled,
     });
   }
+
+  Future<bool> setLiveLook({
+    required String lutKey,
+    required int lutSize,
+    Uint8List? lutRgbaBytes,
+    required double intensity,
+    required double contrast,
+    required double saturation,
+    required double temperature,
+    required double tint,
+    required double vignette,
+    required double highlights,
+    required double shadows,
+  }) async {
+    final ok = await _invoke<bool>('setLiveLook', {
+      'lutKey': lutKey,
+      'lutSize': lutSize,
+      'lutRgba': ?lutRgbaBytes,
+      'intensity': intensity,
+      'contrast': contrast,
+      'saturation': saturation,
+      'temperature': temperature,
+      'tint': tint,
+      'vignette': vignette,
+      'highlights': highlights,
+      'shadows': shadows,
+    });
+    return ok ?? false;
+  }
+
+  Future<void> setTelemetryEnabled(bool enabled) async {
+    await _invoke<void>('setTelemetryEnabled', {'enabled': enabled});
+  }
 }

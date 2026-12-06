@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kinetik_camera/app.dart';
 import 'package:kinetik_camera/core/engine/camera_controller.dart';
+import 'package:kinetik_camera/core/models/film_style.dart';
 import 'package:kinetik_camera/core/models/shooting_state.dart';
 import 'package:kinetik_camera/features/activity/activity_heatmap_screen.dart';
 import 'package:kinetik_camera/features/camera/camera_screen.dart';
@@ -460,6 +461,61 @@ void main() {
 
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'LiveCameraShaderPreview renders direct Texture without ImageFiltered/ColorFiltered when useNativeLiveLook is true and toggles peaking cleanly',
+    (WidgetTester tester) async {
+      final capturedErrors = <FlutterErrorDetails>[];
+      final originalOnError = FlutterError.onError;
+      FlutterError.onError = (FlutterErrorDetails details) {
+        capturedErrors.add(details);
+        originalOnError?.call(details);
+      };
+      addTearDown(() {
+        FlutterError.onError = originalOnError;
+      });
+
+      var peakingEnabled = false;
+      late void Function(void Function()) setHostState;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return SizedBox(
+                width: 390,
+                height: 600,
+                child: LiveCameraShaderPreview(
+                  textureId: 1,
+                  useNativeLiveLook: true,
+                  style: FilmStyle.defaults.first,
+                  peakingEnabled: peakingEnabled,
+                  zebraEnabled: false,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(Texture), findsOneWidget);
+      expect(find.byType(ImageFiltered), findsNothing);
+      expect(find.byType(ColorFiltered), findsNothing);
+
+      setHostState(() => peakingEnabled = true);
+      await tester.pump();
+
+      expect(find.byType(Texture), findsOneWidget);
+      expect(
+        find.byType(ImageFiltered).evaluate().isNotEmpty ||
+            find.byType(ColorFiltered).evaluate().isNotEmpty,
+        isTrue,
+      );
+      expect(capturedErrors, isEmpty);
     },
   );
 }

@@ -64,8 +64,19 @@ class _CameraScreenState extends State<CameraScreen>
     if (widget.controller.activeLens.facing == 'back') {
       _lastRearLensId = widget.controller.activeLens.id;
     }
-    FilterThumbnailCache.instance.prewarm(widget.controller.styles);
-    _prewarmedAfterInit = widget.controller.isInitialized;
+    if (widget.controller.isInitialized) {
+      _schedulePrewarm();
+    }
+  }
+
+  void _schedulePrewarm() {
+    if (_prewarmedAfterInit) return;
+    _prewarmedAfterInit = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        FilterThumbnailCache.instance.prewarm(widget.controller.styles);
+      }
+    });
   }
 
   @override
@@ -89,8 +100,7 @@ class _CameraScreenState extends State<CameraScreen>
     }
 
     if (!_prewarmedAfterInit && ctrl.isInitialized) {
-      _prewarmedAfterInit = true;
-      FilterThumbnailCache.instance.prewarm(ctrl.styles);
+      _schedulePrewarm();
     }
   }
 
@@ -212,10 +222,7 @@ class _CameraScreenState extends State<CameraScreen>
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([
-        widget.controller,
-        widget.controller.tiltLighting,
-      ]),
+      animation: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
         _syncAnimationAndCache(ctrl);
@@ -224,7 +231,6 @@ class _CameraScreenState extends State<CameraScreen>
         final settings = ctrl.settings;
         final style = ctrl.activeStyle;
         final accent = ctrl.activeColorway.accentColor;
-        final tilt = ctrl.tiltLighting;
         final reviewEntry = ctrl.lastCapturedForReview;
 
         final visibleStyles =
@@ -269,8 +275,6 @@ class _CameraScreenState extends State<CameraScreen>
                               settings: settings,
                               style: style,
                               accent: accent,
-                              rollDegrees: tilt.rollDegrees,
-                              pitchDegrees: tilt.pitchDegrees,
                             ),
                           ),
                           AnimatedSize(
@@ -490,10 +494,26 @@ class _CameraScreenState extends State<CameraScreen>
     required CameraSettings settings,
     required FilmStyle style,
     required Color accent,
-    required double rollDegrees,
-    required double pitchDegrees,
   }) {
     final lens = ctrl.activeLens;
+
+    Widget buildOverlays(double rollDeg, double pitchDeg) => ViewfinderOverlays(
+          gridType: settings.gridType,
+          showHorizonLevel: settings.showHorizonLevel,
+          rollDegrees: rollDeg,
+          pitchDegrees: pitchDeg,
+          aspectRatio: settings.aspectRatio,
+          focusReticleNormalized: ctrl.focusPointNormalized,
+          focusTriggerId: ctrl.focusPulseId,
+          focusLocked: !state.focusAuto,
+          countdownRemaining: state.countdownRemaining,
+          burstCount: state.burstCount,
+          isRecording: false,
+          recordingDurationMs: state.recordingDurationMs,
+          audioPeakLevel: state.audioPeakLevel,
+          recordAudio: settings.videoRecordAudio,
+          accentColor: const Color(0xFFFFD60A),
+        );
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(20),
@@ -604,49 +624,45 @@ class _CameraScreenState extends State<CameraScreen>
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        LiveCameraShaderPreview(
-                          textureId: ctrl.nativeTextureId,
-                          syntheticImage: ctrl.syntheticFrame,
-                          style: style,
-                          styleIntensity: state.styleIntensity,
-                          exposure: state.evBias,
-                          hdrMode: settings.hdrMode,
-                          kelvin: state.kelvin,
-                          wbAuto: state.wbAuto,
-                          tint: state.tint,
-                          peakingEnabled: settings.focusPeakingEnabled,
-                          peakingColor: Color(settings.peakingColorHex),
-                          zebraEnabled: settings.zebraEnabled,
-                          zebraHigh: settings.zebraHighlightThreshold,
-                          zebraLow: settings.zebraShadowThreshold,
-                          mirrorHorizontally: lens.facing == 'front' &&
-                              settings.mirrorFrontCamera,
-                          digitalZoom: state.digitalZoom,
-                          previewWidth: ctrl.previewWidth,
-                          previewHeight: ctrl.previewHeight,
-                          fit: BoxFit.cover,
-                          placeholder: _ViewfinderPlaceholder(
-                            lens: lens,
+                        RepaintBoundary(
+                          child: LiveCameraShaderPreview(
+                            textureId: ctrl.nativeTextureId,
+                            syntheticImage: ctrl.syntheticFrame,
+                            useNativeLiveLook: ctrl.usesNativeLiveLook,
                             style: style,
+                            styleIntensity: state.styleIntensity,
+                            exposure: state.evBias,
+                            hdrMode: settings.hdrMode,
+                            kelvin: state.kelvin,
+                            wbAuto: state.wbAuto,
+                            tint: state.tint,
+                            peakingEnabled: settings.focusPeakingEnabled,
+                            peakingColor: Color(settings.peakingColorHex),
+                            zebraEnabled: settings.zebraEnabled,
+                            zebraHigh: settings.zebraHighlightThreshold,
+                            zebraLow: settings.zebraShadowThreshold,
+                            mirrorHorizontally: lens.facing == 'front' &&
+                                settings.mirrorFrontCamera,
+                            digitalZoom: state.digitalZoom,
+                            previewWidth: ctrl.previewWidth,
+                            previewHeight: ctrl.previewHeight,
+                            fit: BoxFit.cover,
+                            placeholder: _ViewfinderPlaceholder(
+                              lens: lens,
+                              style: style,
+                            ),
                           ),
                         ),
-                        ViewfinderOverlays(
-                          gridType: settings.gridType,
-                          showHorizonLevel: settings.showHorizonLevel,
-                          rollDegrees: rollDegrees,
-                          pitchDegrees: pitchDegrees,
-                          aspectRatio: settings.aspectRatio,
-                          focusReticleNormalized: ctrl.focusPointNormalized,
-                          focusTriggerId: ctrl.focusPulseId,
-                          focusLocked: !state.focusAuto,
-                          countdownRemaining: state.countdownRemaining,
-                          burstCount: state.burstCount,
-                          isRecording: false,
-                          recordingDurationMs: state.recordingDurationMs,
-                          audioPeakLevel: state.audioPeakLevel,
-                          recordAudio: settings.videoRecordAudio,
-                          accentColor: const Color(0xFFFFD60A),
-                        ),
+                        if (settings.showHorizonLevel)
+                          AnimatedBuilder(
+                            animation: ctrl.tiltLighting,
+                            builder: (context, _) => buildOverlays(
+                              ctrl.tiltLighting.rollDegrees,
+                              ctrl.tiltLighting.pitchDegrees,
+                            ),
+                          )
+                        else
+                          buildOverlays(0.0, 0.0),
                       ],
                     ),
                   ),

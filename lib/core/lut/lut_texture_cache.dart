@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import '../engine/file_store.dart';
 import '../models/film_style.dart';
@@ -7,37 +8,104 @@ import 'builtin_luts.dart';
 import 'cube_lut.dart';
 import 'cube_lut_parser.dart';
 
+CubeLut _computeBuiltinLutInIsolate(String key) => BuiltinLuts.getByKey(key);
+
+CubeLut _parseCubeLutInIsolate(({String raw, String fallbackTitle}) args) =>
+    CubeLutParser.parse(args.raw, fallbackTitle: args.fallbackTitle);
+
+Float32List _buildCubeRgbaFloat32InIsolate(CubeLut lut) {
+  final resampled = lut.size == 33 ? lut : lut.resample(33);
+  final src = resampled.data;
+  const count = 33 * 33 * 33;
+  final out = Float32List(count * 4);
+  for (var i = 0; i < count; i++) {
+    final s = i * 3;
+    final d = i * 4;
+    out[d] = src[s];
+    out[d + 1] = src[s + 1];
+    out[d + 2] = src[s + 2];
+    out[d + 3] = 1.0;
+  }
+  return out;
+}
+
 class LutTextureCache {
   LutTextureCache._();
   static final LutTextureCache instance = LutTextureCache._();
 
   final Map<String, CubeLut> _lutObjects = {};
+  final Map<String, Future<CubeLut>> _lutInFlight = {};
+  final Map<String, Float32List> _cubeRgbaCache = {};
+  final Map<String, Future<Float32List>> _cubeRgbaInFlight = {};
   final Map<String, ui.Image> _gpuTextures = {};
   final Map<String, Future<ui.Image>> _inFlight = {};
 
-  Future<CubeLut> getLut(FilmStyle style) async {
+  bool get _useIsolates {
+    if (kIsWeb) return false;
+    try {
+      return !WidgetsBinding.instance.runtimeType.toString().contains('Test');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<CubeLut> getLut(FilmStyle style) {
     final cacheKey = _cacheKey(style);
     final existing = _lutObjects[cacheKey];
-    if (existing != null) return existing;
+    if (existing != null) return Future<CubeLut>.value(existing);
 
-    CubeLut lut;
+    return _lutInFlight.putIfAbsent(cacheKey, () async {
+      try {
+        final lut = await _loadLutUncached(style);
+        _lutObjects[cacheKey] = lut;
+        return lut;
+      } finally {
+        _lutInFlight.remove(cacheKey);
+      }
+    });
+  }
+
+  Future<CubeLut> _loadLutUncached(FilmStyle style) async {
     if (style.customLutFilePath != null && style.customLutFilePath!.isNotEmpty) {
       final raw = await FileStore.instance.readText(style.customLutFilePath!);
       if (raw != null && raw.isNotEmpty) {
         try {
-          lut = CubeLutParser.parse(raw, fallbackTitle: style.name);
+          return _useIsolates
+              ? await compute(
+                  _parseCubeLutInIsolate,
+                  (raw: raw, fallbackTitle: style.name),
+                )
+              : CubeLutParser.parse(raw, fallbackTitle: style.name);
         } catch (_) {
-          lut = BuiltinLuts.getByKey(style.builtInLutKey);
+          // Fall back to built-in LUT if custom .cube parsing fails.
         }
-      } else {
-        lut = BuiltinLuts.getByKey(style.builtInLutKey);
       }
-    } else {
-      lut = BuiltinLuts.getByKey(style.builtInLutKey);
     }
+    return _useIsolates
+        ? compute(_computeBuiltinLutInIsolate, style.builtInLutKey)
+        : BuiltinLuts.getByKey(style.builtInLutKey);
+  }
 
-    _lutObjects[cacheKey] = lut;
-    return lut;
+  /// Returns a 33x33x33 RGBA Float32 cube (R fastest, G, B, A = 1.0) matching
+  /// CoreImage `CIColorCube` memory layout.
+  Future<Float32List> getCubeRgbaFloat32(FilmStyle style) {
+    final cacheKey = _cacheKey(style);
+    final cached = _cubeRgbaCache[cacheKey];
+    if (cached != null) {
+      return Future<Float32List>.value(cached);
+    }
+    return _cubeRgbaInFlight.putIfAbsent(cacheKey, () async {
+      try {
+        final lut = await getLut(style);
+        final rgba = _useIsolates
+            ? await compute(_buildCubeRgbaFloat32InIsolate, lut)
+            : _buildCubeRgbaFloat32InIsolate(lut);
+        _cubeRgbaCache[cacheKey] = rgba;
+        return rgba;
+      } finally {
+        _cubeRgbaInFlight.remove(cacheKey);
+      }
+    });
   }
 
   Future<ui.Image> getTexture(FilmStyle style) {
@@ -70,6 +138,7 @@ class LutTextureCache {
 
   void invalidate(String styleId) {
     _lutObjects.removeWhere((k, _) => k.startsWith('$styleId|'));
+    _cubeRgbaCache.removeWhere((k, _) => k.startsWith('$styleId|'));
     final old = _gpuTextures.entries.where((e) => e.key.startsWith('$styleId|')).toList();
     for (final e in old) {
       _gpuTextures.remove(e.key);

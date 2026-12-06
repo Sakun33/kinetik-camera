@@ -94,13 +94,23 @@ class TiltLightingController extends ChangeNotifier {
     }
     if (_isRunningInTestEnvironment()) return;
 
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+
     runZonedGuarded(() {
       try {
         _subscription = accelerometerEventStream(
           samplingPeriod: const Duration(milliseconds: 25),
         ).listen(
           _onAccelerometerEvent,
-          onError: (Object _, StackTrace _) {},
+          onError: (Object _, StackTrace _) {
+            _subscription = null;
+            _started = false;
+          },
+          onDone: () {
+            _subscription = null;
+            _started = false;
+          },
           cancelOnError: true,
         );
       } catch (_) {
@@ -110,9 +120,13 @@ class TiltLightingController extends ChangeNotifier {
   }
 
   void stop() {
-    _subscription?.cancel();
+    final sub = _subscription;
     _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
     _started = false;
+    _hasSample = false;
   }
 
   bool _isRunningInTestEnvironment() {
@@ -125,7 +139,7 @@ class TiltLightingController extends ChangeNotifier {
   }
 
   void _onAccelerometerEvent(AccelerometerEvent event) {
-    if (_disposed) return;
+    if (_disposed || !_started) return;
 
     if (!_hasSample) {
       _fx = event.x;

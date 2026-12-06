@@ -112,6 +112,15 @@ class _ProControlTrayState extends State<ProControlTray> {
     _dragAccumPx = 0.0;
   }
 
+  String _formatShutterNs(int ns) {
+    if (ns <= 0) return '1/120';
+    if (ns >= 900000000) {
+      return '${(ns / 1000000000.0).toStringAsFixed(1)}s';
+    }
+    final denom = (1000000000.0 / ns).round().clamp(2, 71000);
+    return '1/$denom';
+  }
+
   String _activeScrubberLabel(ShootingState state) {
     if (_focusScrubberActive) {
       return 'MF ${state.focusDistanceLabel}';
@@ -193,7 +202,6 @@ class _ProControlTrayState extends State<ProControlTray> {
     final isTv = state.exposureMode == ExposureMode.shutterPriority;
     final isSv = state.exposureMode == ExposureMode.isoPriority;
     final showEv = isAuto || isTv || isSv;
-    final isoDisplay = (isAuto || isTv) ? state.liveIso : state.iso;
 
     final (resetLabel, onResetTap, resetActive) = _resetAction(state);
 
@@ -468,11 +476,14 @@ class _ProControlTrayState extends State<ProControlTray> {
               ),
               if (settings.showHistogram) ...[
                 const SizedBox(width: 8),
-                HistogramWidget(
-                  histogram: ctrl.histogram,
-                  width: compact ? 72 : 84,
-                  height: compact ? 24 : 28,
-                  colorway: ctrl.activeColorway,
+                ValueListenableBuilder<LiveTelemetrySnapshot>(
+                  valueListenable: ctrl.telemetryNotifier,
+                  builder: (context, telemetry, _) => HistogramWidget(
+                    histogram: telemetry.histogram,
+                    width: compact ? 72 : 84,
+                    height: compact ? 24 : 28,
+                    colorway: ctrl.activeColorway,
+                  ),
                 ),
               ],
             ],
@@ -498,22 +509,37 @@ class _ProControlTrayState extends State<ProControlTray> {
                   ),
                   const SizedBox(width: 6),
                 ],
-                _TelemetryPill(
-                  label: 'SHUTTER',
-                  value: state.shutterFormatted,
-                  isAuto: isAuto || isSv,
-                  selected: !_focusScrubberActive &&
-                      state.activeDialParam == ActiveDialParam.shutter,
-                  onTap: () => _selectDialParam(ActiveDialParam.shutter),
-                ),
-                const SizedBox(width: 6),
-                _TelemetryPill(
-                  label: 'ISO',
-                  value: '$isoDisplay',
-                  isAuto: isAuto || isTv,
-                  selected: !_focusScrubberActive &&
-                      state.activeDialParam == ActiveDialParam.iso,
-                  onTap: () => _selectDialParam(ActiveDialParam.iso),
+                ValueListenableBuilder<LiveTelemetrySnapshot>(
+                  valueListenable: ctrl.telemetryNotifier,
+                  builder: (context, telemetry, _) {
+                    final shutterDisplay = isAuto
+                        ? _formatShutterNs(telemetry.liveShutterNs)
+                        : state.shutterFormatted;
+                    final isoDisplay =
+                        (isAuto || isTv) ? telemetry.liveIso : state.iso;
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _TelemetryPill(
+                          label: 'SHUTTER',
+                          value: shutterDisplay,
+                          isAuto: isAuto || isSv,
+                          selected: !_focusScrubberActive &&
+                              state.activeDialParam == ActiveDialParam.shutter,
+                          onTap: () => _selectDialParam(ActiveDialParam.shutter),
+                        ),
+                        const SizedBox(width: 6),
+                        _TelemetryPill(
+                          label: 'ISO',
+                          value: '$isoDisplay',
+                          isAuto: isAuto || isTv,
+                          selected: !_focusScrubberActive &&
+                              state.activeDialParam == ActiveDialParam.iso,
+                          onTap: () => _selectDialParam(ActiveDialParam.iso),
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(width: 6),
                 _TelemetryPill(

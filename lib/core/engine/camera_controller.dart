@@ -30,6 +30,21 @@ typedef GalleryExportFn = Future<void> Function(
   required bool isVideo,
 });
 
+class LiveTelemetrySnapshot {
+  const LiveTelemetrySnapshot({
+    this._histogram,
+    this.liveIso = 100,
+    this.liveShutterNs = 8333333,
+  });
+
+  final LiveHistogram? _histogram;
+  LiveHistogram get histogram => _histogram ?? LiveHistogram.empty;
+  final int liveIso;
+  final int liveShutterNs;
+
+  static const LiveTelemetrySnapshot initial = LiveTelemetrySnapshot();
+}
+
 /// Central state & lifecycle controller for Kinetik Camera:
 /// - Persisted settings, film styles, custom colorways, film roll, and streak heatmap
 /// - Native Camera2/AVFoundation hardware pipeline with automatic SyntheticSensor fallback
@@ -135,6 +150,12 @@ class KinetikCameraController extends ChangeNotifier {
   bool _isRenderingSynthetic = false;
   bool _isBurstActive = false;
   bool _disposed = false;
+  bool _usesNativeLiveLook = false;
+  final Set<String> _uploadedNativeLutKeys = <String>{};
+  int _liveLookSeq = 0;
+
+  final ValueNotifier<LiveTelemetrySnapshot> telemetryNotifier =
+      ValueNotifier<LiveTelemetrySnapshot>(LiveTelemetrySnapshot.initial);
 
   StreamSubscription<CameraTelemetryEvent>? _telemetrySub;
   Timer? _syntheticTimer;
@@ -196,6 +217,7 @@ class KinetikCameraController extends ChangeNotifier {
   int get focusPulseId => _focusPulseId;
   double get maxZoom => _maxZoom;
   bool get supportsRaw => _supportsRaw;
+  bool get usesNativeLiveLook => _usesNativeLiveLook;
 
   List<CameraSticker> get activeStickers {
     final result = <CameraSticker>[];
@@ -223,10 +245,13 @@ class KinetikCameraController extends ChangeNotifier {
 
       _audioHaptics.updateSettings(_settings);
       _state = _state.copyWith(styleIntensity: activeStyle.defaultIntensity);
-      _tiltLighting.start();
+      if (_settings.showHorizonLevel) {
+        _tiltLighting.start();
+      } else {
+        _tiltLighting.stop();
+      }
 
       unawaited(_applyKeepScreenAwake(_settings.keepScreenAwake));
-      unawaited(_prewarmLut(activeStyle));
 
       final isTestEnv = _isRunningInTestEnvironment();
       CameraInitResult? nativeInit;
@@ -272,6 +297,13 @@ class KinetikCameraController extends ChangeNotifier {
         await _syncNativeControls();
         await _platform.setVolumeShutterEnabled(_settings.volumeButtonShutter);
         await _platform.setKeepScreenAwake(_settings.keepScreenAwake);
+        await _platform.setTelemetryEnabled(
+          _settings.proModeEnabled || _settings.showHistogram,
+        );
+        await _syncNativeLiveLook();
+        if (!isTestEnv) {
+          unawaited(_prewarmDialCubes());
+        }
 
         _telemetrySub?.cancel();
         _telemetrySub = _platform.telemetryStream.listen(
@@ -281,6 +313,7 @@ class KinetikCameraController extends ChangeNotifier {
       } else {
         _isSyntheticMode = true;
         _nativeTextureId = null;
+        _usesNativeLiveLook = false;
         _lenses = List<CameraLensInfo>.from(CameraLensInfo.syntheticDefaults);
         _activeLensId = _lenses
             .firstWhere((l) => l.role == 'wide', orElse: () => _lenses.first)
@@ -291,6 +324,10 @@ class KinetikCameraController extends ChangeNotifier {
         if (!isTestEnv) {
           _startSyntheticPreview();
         }
+      }
+
+      if (!_usesNativeLiveLook) {
+        unawaited(_prewarmLut(activeStyle));
       }
 
       _isInitialized = true;
@@ -422,6 +459,11 @@ class KinetikCameraController extends ChangeNotifier {
               previewW,
               previewH,
             );
+            telemetryNotifier.value = LiveTelemetrySnapshot(
+              histogram: _histogram,
+              liveIso: _state.liveIso,
+              liveShutterNs: _state.liveShutterNs,
+            );
           }
         } catch (_) {}
       }
@@ -450,7 +492,11 @@ class KinetikCameraController extends ChangeNotifier {
           liveIso: event.iso,
           liveShutterNs: event.shutterNs,
         );
-        notifyListeners();
+        telemetryNotifier.value = LiveTelemetrySnapshot(
+          histogram: event.histogram,
+          liveIso: event.iso,
+          liveShutterNs: event.shutterNs,
+        );
       case AudioPeakEvent():
         _state = _state.copyWith(
           audioPeakLevel: event.level,
@@ -461,6 +507,78 @@ class KinetikCameraController extends ChangeNotifier {
         if (_settings.volumeButtonShutter && !_state.isCapturing) {
           unawaited(capturePhotoOrToggleVideo());
         }
+    }
+  }
+
+  String _lutKeyForStyle(FilmStyle style) {
+    if (style.customLutFilePath != null && style.customLutFilePath!.isNotEmpty) {
+      return 'custom:${style.id}:${style.customLutFilePath}';
+    }
+    return style.builtInLutKey;
+  }
+
+  Future<void> _syncNativeLiveLook() async {
+    if (_disposed || _isSyntheticMode || _nativeTextureId == null) return;
+
+    final seq = ++_liveLookSeq;
+    final style = activeStyle;
+    final lutKey = _lutKeyForStyle(style);
+    final intensity = _state.styleIntensity.clamp(0.0, 1.0);
+    final wbShift = _state.wbAuto ? 0.0 : ((_state.kelvin - 5500) / 3000.0);
+    final temperature = (wbShift + style.temperature).clamp(-1.0, 1.0);
+    final tint = (_state.tint + style.tint).clamp(-1.0, 1.0);
+
+    Uint8List? lutRgbaBytes;
+    if (lutKey != 'zero' && !_uploadedNativeLutKeys.contains(lutKey)) {
+      try {
+        final floatList = await LutTextureCache.instance.getCubeRgbaFloat32(style);
+        if (_disposed || seq != _liveLookSeq) return;
+        lutRgbaBytes = floatList.buffer.asUint8List(
+          floatList.offsetInBytes,
+          floatList.lengthInBytes,
+        );
+      } catch (_) {
+        if (_disposed || seq != _liveLookSeq) return;
+      }
+    }
+
+    final ok = await _platform.setLiveLook(
+      lutKey: lutKey,
+      lutSize: 33,
+      lutRgbaBytes: lutRgbaBytes,
+      intensity: intensity,
+      contrast: style.contrast,
+      saturation: style.saturation,
+      temperature: temperature,
+      tint: tint,
+      vignette: style.vignette * intensity,
+      highlights: _settings.hdrMode.highlightRecovery,
+      shadows: _settings.hdrMode.shadowLift,
+    );
+    if (_disposed || seq != _liveLookSeq) return;
+
+    if (ok) {
+      if (lutKey != 'zero' && lutRgbaBytes != null) {
+        _uploadedNativeLutKeys.add(lutKey);
+      }
+      if (!_usesNativeLiveLook) {
+        _usesNativeLiveLook = true;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _prewarmDialCubes() async {
+    final activeId = _settings.activeStyleId;
+    for (final style in dialStyles) {
+      if (_disposed || _isSyntheticMode) return;
+      if (style.id == activeId) continue;
+      if (_lutKeyForStyle(style) == 'zero') continue;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      if (_disposed || _isSyntheticMode) return;
+      try {
+        await LutTextureCache.instance.getCubeRgbaFloat32(style);
+      } catch (_) {}
     }
   }
 
@@ -500,6 +618,21 @@ class KinetikCameraController extends ChangeNotifier {
     if (next.volumeButtonShutter != prev.volumeButtonShutter) {
       unawaited(_platform.setVolumeShutterEnabled(next.volumeButtonShutter));
     }
+    final prevTelemetry = prev.proModeEnabled || prev.showHistogram;
+    final nextTelemetry = next.proModeEnabled || next.showHistogram;
+    if (nextTelemetry != prevTelemetry) {
+      unawaited(_platform.setTelemetryEnabled(nextTelemetry));
+    }
+    if (next.showHorizonLevel != prev.showHorizonLevel) {
+      if (next.showHorizonLevel) {
+        _tiltLighting.start();
+      } else {
+        _tiltLighting.stop();
+      }
+    }
+    if (next.hdrMode != prev.hdrMode) {
+      unawaited(_syncNativeLiveLook());
+    }
 
     notifyListeners();
     await _safeSaveSettings();
@@ -532,7 +665,10 @@ class KinetikCameraController extends ChangeNotifier {
     }
     _settings = _settings.copyWith(activeStyleId: target.id);
     _state = _state.copyWith(styleIntensity: target.defaultIntensity);
-    unawaited(_prewarmLut(target));
+    if (!_usesNativeLiveLook) {
+      unawaited(_prewarmLut(target));
+    }
+    unawaited(_syncNativeLiveLook());
 
     notifyListeners();
     await _safeSaveSettings();
@@ -548,6 +684,7 @@ class KinetikCameraController extends ChangeNotifier {
     final clamped = intensity.clamp(0.0, 1.0);
     if ((clamped - _state.styleIntensity).abs() < 0.001) return;
     _state = _state.copyWith(styleIntensity: clamped);
+    unawaited(_syncNativeLiveLook());
     notifyListeners();
   }
 
@@ -683,6 +820,7 @@ class KinetikCameraController extends ChangeNotifier {
           kelvin: nextKelvin,
           tint: _state.tint,
         ));
+        unawaited(_syncNativeLiveLook());
 
       case ActiveDialParam.tint:
         final rawTint = (_state.tint + delta * 0.05).clamp(-1.0, 1.0);
@@ -693,6 +831,7 @@ class KinetikCameraController extends ChangeNotifier {
           kelvin: _state.kelvin,
           tint: nextTint,
         ));
+        unawaited(_syncNativeLiveLook());
     }
 
     notifyListeners();
@@ -711,6 +850,7 @@ class KinetikCameraController extends ChangeNotifier {
       kelvin: nextKelvin,
       tint: nextTint,
     ));
+    unawaited(_syncNativeLiveLook());
     notifyListeners();
   }
 
@@ -812,6 +952,7 @@ class KinetikCameraController extends ChangeNotifier {
           flashMode: nextFlash,
         );
         await _syncNativeControls();
+        await _syncNativeLiveLook();
       } else {
         _state = _state.copyWith(digitalZoom: 1.0, flashMode: nextFlash);
       }
@@ -1535,6 +1676,10 @@ class KinetikCameraController extends ChangeNotifier {
 
     _styles[idx] = style;
     LutTextureCache.instance.invalidate(style.id);
+    _uploadedNativeLutKeys.removeWhere((k) => k.startsWith('custom:${style.id}:'));
+    if (style.id == _settings.activeStyleId) {
+      unawaited(_syncNativeLiveLook());
+    }
     notifyListeners();
     await _safeSaveStyles();
   }
@@ -1557,6 +1702,7 @@ class KinetikCameraController extends ChangeNotifier {
 
     _styles.removeAt(idx);
     LutTextureCache.instance.invalidate(id);
+    _uploadedNativeLutKeys.removeWhere((k) => k.startsWith('custom:$id:'));
 
     if (target.customLutFilePath != null && target.customLutFilePath!.isNotEmpty) {
       try {
@@ -1674,6 +1820,7 @@ class KinetikCameraController extends ChangeNotifier {
     _pendingDisposeFrame = null;
 
     _tiltLighting.dispose();
+    telemetryNotifier.dispose();
     unawaited(_platform.dispose());
     super.dispose();
   }

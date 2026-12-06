@@ -105,6 +105,80 @@ void main() {
     );
 
     testWidgets(
+      'Native live look renders direct Texture without ImageFiltered or ColorFiltered when peaking/zebra are off, and renders cleanly when peaking is toggled on',
+      (WidgetTester tester) async {
+        var peaking = false;
+        var zebra = false;
+        var activeStyle = FilmStyle.defaults.first;
+        late void Function(void Function()) setHostState;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                return SizedBox(
+                  width: 390,
+                  height: 600,
+                  child: LiveCameraShaderPreview(
+                    textureId: 1,
+                    useNativeLiveLook: true,
+                    style: activeStyle,
+                    peakingEnabled: peaking,
+                    zebraEnabled: zebra,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(Texture), findsOneWidget);
+        expect(tester.widget<Texture>(find.byType(Texture)).textureId, 1);
+        expect(find.byType(ImageFiltered), findsNothing);
+        expect(find.byType(ColorFiltered), findsNothing);
+        expect(
+          find.ancestor(
+            of: find.byType(Texture),
+            matching: find.byType(RepaintBoundary),
+          ),
+          findsWidgets,
+        );
+
+        // Switching film style while native live look is active keeps direct Texture
+        setHostState(() {
+          activeStyle = FilmStyle.defaults[1];
+        });
+        await tester.pump();
+        expect(find.byType(Texture), findsOneWidget);
+        expect(find.byType(ImageFiltered), findsNothing);
+        expect(find.byType(ColorFiltered), findsNothing);
+
+        // Toggling peaking on switches cleanly to shader/fallback overlay path
+        setHostState(() {
+          peaking = true;
+        });
+        await tester.pump();
+        expect(find.byType(Texture), findsOneWidget);
+        expect(
+          find.byType(ImageFiltered).evaluate().isNotEmpty ||
+              find.byType(ColorFiltered).evaluate().isNotEmpty,
+          isTrue,
+        );
+
+        // Toggling peaking back off returns to direct Texture path
+        setHostState(() {
+          peaking = false;
+        });
+        await tester.pump();
+        expect(find.byType(Texture), findsOneWidget);
+        expect(find.byType(ImageFiltered), findsNothing);
+        expect(find.byType(ColorFiltered), findsNothing);
+      },
+    );
+
+    testWidgets(
       'Mode 2 (syntheticImage) still applies Transform.scale digitalZoom',
       (WidgetTester tester) async {
         final imgHandle = await tester.runAsync(() => _createDummyImage(48, 64));

@@ -75,6 +75,7 @@ class LiveCameraShaderPreview extends StatefulWidget {
     this.digitalZoom = 1.0,
     this.previewWidth = 1080,
     this.previewHeight = 1440,
+    this.useNativeLiveLook = false,
     this.placeholder,
   });
 
@@ -107,6 +108,7 @@ class LiveCameraShaderPreview extends StatefulWidget {
   final double digitalZoom;
   final int previewWidth;
   final int previewHeight;
+  final bool useNativeLiveLook;
   final Widget? placeholder;
 
   @override
@@ -115,60 +117,101 @@ class LiveCameraShaderPreview extends StatefulWidget {
 }
 
 class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
+  ui.FragmentProgram? _liveProgram;
   ui.FragmentShader? _liveShader;
+  List<Object>? _liveShaderKey;
+  final List<ui.FragmentShader> _retiredLiveShaders = [];
+  bool _shaderDisposalScheduled = false;
+  bool _loadingShaders = false;
   ui.FragmentShader? _labShader;
   ui.Image? _lutImage;
   String _requestedStyleKey = '';
 
+  bool get _isNativeDirectOnly =>
+      widget.textureId != null &&
+      widget.textureId! >= 0 &&
+      widget.useNativeLiveLook &&
+      !widget.peakingEnabled &&
+      !widget.zebraEnabled;
+
+  String get _currentStyleKey =>
+      '${widget.style.id}|${widget.style.builtInLutKey}|${widget.style.customLutFilePath ?? ""}';
+
   @override
   void initState() {
     super.initState();
-    _initShaders();
-    _loadLutTexture();
+    if (!_isNativeDirectOnly) {
+      _initShaders();
+      _loadLutTexture();
+    }
   }
 
   @override
   void didUpdateWidget(covariant LiveCameraShaderPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.style.id != widget.style.id ||
+    if (_isNativeDirectOnly) {
+      if (_liveShader != null) {
+        _scheduleShaderDisposal(_liveShader!);
+        _liveShader = null;
+        _liveShaderKey = null;
+      }
+      return;
+    }
+
+    if (_liveProgram == null || _labShader == null) {
+      _initShaders();
+    }
+
+    final styleChanged = oldWidget.style.id != widget.style.id ||
         oldWidget.style.builtInLutKey != widget.style.builtInLutKey ||
-        oldWidget.style.customLutFilePath != widget.style.customLutFilePath) {
+        oldWidget.style.customLutFilePath != widget.style.customLutFilePath;
+    if (styleChanged || _requestedStyleKey != _currentStyleKey) {
       _loadLutTexture();
     }
   }
 
   Future<void> _initShaders() async {
-    final cachedLive = _ShaderProgramCache.getCached(_ShaderProgramCache.liveAsset);
-    if (cachedLive != null && _liveShader == null) {
-      _liveShader = cachedLive.fragmentShader();
-    }
-    final cachedLab = _ShaderProgramCache.getCached(_ShaderProgramCache.labAsset);
-    if (cachedLab != null && _labShader == null) {
-      _labShader = cachedLab.fragmentShader();
-    }
+    if (_loadingShaders || _isNativeDirectOnly) return;
+    _loadingShaders = true;
+    try {
+      final cachedLive =
+          _ShaderProgramCache.getCached(_ShaderProgramCache.liveAsset);
+      if (cachedLive != null && _liveProgram == null) {
+        _liveProgram = cachedLive;
+      }
+      final cachedLab =
+          _ShaderProgramCache.getCached(_ShaderProgramCache.labAsset);
+      if (cachedLab != null && _labShader == null) {
+        _labShader = cachedLab.fragmentShader();
+      }
 
-    final results = await Future.wait([
-      _ShaderProgramCache.load(_ShaderProgramCache.liveAsset),
-      _ShaderProgramCache.load(_ShaderProgramCache.labAsset),
-    ]);
-    if (!mounted) return;
-    setState(() {
-      if (results[0] != null && _liveShader == null) {
-        _liveShader = results[0]!.fragmentShader();
+      final results = await Future.wait([
+        _ShaderProgramCache.load(_ShaderProgramCache.liveAsset),
+        _ShaderProgramCache.load(_ShaderProgramCache.labAsset),
+      ]);
+      if (!mounted || _isNativeDirectOnly) return;
+      final nextLive = results[0];
+      final nextLab = results[1];
+      if ((nextLive != null && _liveProgram == null) ||
+          (nextLab != null && _labShader == null)) {
+        setState(() {
+          _liveProgram ??= nextLive;
+          if (nextLab != null && _labShader == null) {
+            _labShader = nextLab.fragmentShader();
+          }
+        });
       }
-      if (results[1] != null && _labShader == null) {
-        _labShader = results[1]!.fragmentShader();
-      }
-    });
+    } finally {
+      _loadingShaders = false;
+    }
   }
 
   Future<void> _loadLutTexture() async {
-    final key =
-        '${widget.style.id}|${widget.style.builtInLutKey}|${widget.style.customLutFilePath ?? ""}';
+    final key = _currentStyleKey;
     _requestedStyleKey = key;
     try {
       final img = await LutTextureCache.instance.getTexture(widget.style);
-      if (!mounted || _requestedStyleKey != key) return;
+      if (!mounted || _requestedStyleKey != key || _isNativeDirectOnly) return;
       setState(() {
         _lutImage = img;
       });
@@ -177,10 +220,32 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
     }
   }
 
+  void _scheduleShaderDisposal(ui.FragmentShader shader) {
+    _retiredLiveShaders.add(shader);
+    if (_shaderDisposalScheduled) return;
+    _shaderDisposalScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _shaderDisposalScheduled = false;
+      if (_retiredLiveShaders.isEmpty) return;
+      final toDispose = List<ui.FragmentShader>.from(_retiredLiveShaders);
+      _retiredLiveShaders.clear();
+      for (final s in toDispose) {
+        s.dispose();
+      }
+    });
+  }
+
   @override
   void dispose() {
     _liveShader?.dispose();
+    _liveShader = null;
+    _liveShaderKey = null;
+    for (final s in _retiredLiveShaders) {
+      s.dispose();
+    }
+    _retiredLiveShaders.clear();
     _labShader?.dispose();
+    _labShader = null;
     super.dispose();
   }
 
@@ -205,6 +270,61 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
       widget.halation ?? (widget.style.halation * widget.styleIntensity);
   double get _effectiveVignette =>
       widget.vignette ?? (widget.style.vignette * widget.styleIntensity);
+
+  static bool _listEquals(List<Object> a, List<Object> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Returns an immutable-uniform [ui.FragmentShader] for the current build,
+  /// allocating a fresh instance whenever uniforms or LUT change and deferring
+  /// disposal of the previous shader until after the frame completes.
+  ui.FragmentShader _obtainLiveShader(
+    ui.FragmentProgram program,
+    ui.Image lutImage,
+  ) {
+    final key = <Object>[
+      identityHashCode(lutImage),
+      widget.timeSeconds,
+      widget.exposure,
+      _effectiveContrast,
+      _effectiveHighlights,
+      _effectiveShadows,
+      _effectiveTemperature,
+      _effectiveTint,
+      _effectiveSaturation,
+      widget.styleIntensity.clamp(0.0, 1.0),
+      _effectiveGrainAmount,
+      _effectiveGrainSize,
+      _effectiveHalation,
+      _effectiveVignette,
+      widget.peakingEnabled,
+      widget.peakingColor.r,
+      widget.peakingColor.g,
+      widget.peakingColor.b,
+      widget.zebraEnabled,
+      widget.zebraHigh,
+      widget.zebraLow,
+    ];
+
+    final current = _liveShader;
+    final prevKey = _liveShaderKey;
+    if (current != null && prevKey != null && _listEquals(prevKey, key)) {
+      return current;
+    }
+
+    if (current != null) {
+      _scheduleShaderDisposal(current);
+    }
+    final fresh = program.fragmentShader();
+    _configureLiveShader(fresh, lutImage);
+    _liveShader = fresh;
+    _liveShaderKey = key;
+    return fresh;
+  }
 
   /// Populates float uniforms 0..20 of `shaders/live_camera_pipeline.frag`.
   void _configureLiveShader(ui.FragmentShader shader, ui.Image lutImage) {
@@ -261,27 +381,35 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
     if (widget.textureId != null && widget.textureId! >= 0) {
       final texW = math.max(1.0, widget.previewWidth.toDouble());
       final texH = math.max(1.0, widget.previewHeight.toDouble());
-      final texWidget = _wrapMirrorAndZoom(
-        FittedBox(
-          fit: widget.fit,
-          clipBehavior: Clip.hardEdge,
-          child: SizedBox(
-            width: texW,
-            height: texH,
-            child: Texture(
-              textureId: widget.textureId!,
-              filterQuality: FilterQuality.low,
+      final texWidget = RepaintBoundary(
+        child: _wrapMirrorAndZoom(
+          FittedBox(
+            fit: widget.fit,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: texW,
+              height: texH,
+              child: Texture(
+                textureId: widget.textureId!,
+                filterQuality: FilterQuality.low,
+              ),
             ),
           ),
+          applyDigitalZoom: false,
         ),
-        applyDigitalZoom: false,
       );
 
-      final liveShader = _liveShader;
+      if (widget.useNativeLiveLook &&
+          !widget.peakingEnabled &&
+          !widget.zebraEnabled) {
+        return texWidget;
+      }
+
+      final liveProgram = _liveProgram;
       if (ui.ImageFilter.isShaderFilterSupported &&
-          liveShader != null &&
+          liveProgram != null &&
           hasValidLut) {
-        _configureLiveShader(liveShader, lut);
+        final liveShader = _obtainLiveShader(liveProgram, lut);
         return ImageFiltered(
           imageFilter: ui.ImageFilter.shader(
             liveShader,
