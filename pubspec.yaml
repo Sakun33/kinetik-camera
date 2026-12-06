@@ -1,0 +1,36 @@
+name: kinetik_camera
+description: "Kinetik Camera — Tactile 3D Pro Camera, Live 3D LUTs, Pro Video & Non-Destructive Photo Lab for Android & iOS."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  sensors_plus: ^7.1.1
+  shared_preferences: ^2.5.6
+  path_provider: ^2.1.6
+  permission_handler: ^13.0.2
+  file_picker: ^13.4.1
+  image: ^4.13.1
+  gal: ^3.0.1
+  share_plus: ^13.3.1
+  qr_flutter: ^4.1.0
+  wakelock_plus: ^1.8.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/sounds/
+  shaders:
+    - shaders/live_camera_pipeline.frag
+    - shaders/photo_lab_pipeline.frag
