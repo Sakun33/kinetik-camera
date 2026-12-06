@@ -636,9 +636,11 @@ class _CameraScreenState extends State<CameraScreen>
                             kelvin: state.kelvin,
                             wbAuto: state.wbAuto,
                             tint: state.tint,
-                            peakingEnabled: settings.focusPeakingEnabled,
+                            peakingEnabled: settings.proModeEnabled &&
+                                settings.focusPeakingEnabled,
                             peakingColor: Color(settings.peakingColorHex),
-                            zebraEnabled: settings.zebraEnabled,
+                            zebraEnabled: settings.proModeEnabled &&
+                                settings.zebraEnabled,
                             zebraHigh: settings.zebraHighlightThreshold,
                             zebraLow: settings.zebraShadowThreshold,
                             mirrorHorizontally: lens.facing == 'front' &&
@@ -749,7 +751,8 @@ class _CameraScreenState extends State<CameraScreen>
       children: [
         // Mode row: PHOTO | VIDEO + Filter strip toggle
         SizedBox(
-          height: 30,
+          width: double.infinity,
+          height: 34,
           child: Stack(
             alignment: Alignment.center,
             children: [

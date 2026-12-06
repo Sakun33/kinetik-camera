@@ -130,9 +130,7 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
   bool get _isNativeDirectOnly =>
       widget.textureId != null &&
       widget.textureId! >= 0 &&
-      widget.useNativeLiveLook &&
-      !widget.peakingEnabled &&
-      !widget.zebraEnabled;
+      widget.useNativeLiveLook;
 
   String get _currentStyleKey =>
       '${widget.style.id}|${widget.style.builtInLutKey}|${widget.style.customLutFilePath ?? ""}';
@@ -399,9 +397,7 @@ class _LiveCameraShaderPreviewState extends State<LiveCameraShaderPreview> {
         ),
       );
 
-      if (widget.useNativeLiveLook &&
-          !widget.peakingEnabled &&
-          !widget.zebraEnabled) {
+      if (_isNativeDirectOnly) {
         return texWidget;
       }
 

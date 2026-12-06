@@ -15,6 +15,7 @@ import 'package:kinetik_camera/core/engine/file_store.dart';
 import 'package:kinetik_camera/core/models/film_style.dart';
 import 'package:kinetik_camera/core/models/photo_entry.dart';
 import 'package:kinetik_camera/core/models/shooting_state.dart';
+import 'package:kinetik_camera/features/camera/camera_screen.dart';
 import 'package:kinetik_camera/features/onboarding/onboarding_screen.dart';
 import 'package:kinetik_camera/features/photo_lab/photo_lab_screen.dart';
 import 'package:kinetik_camera/features/settings/settings_screen.dart';
@@ -105,7 +106,7 @@ void main() {
     );
 
     testWidgets(
-      'Native live look renders direct Texture without ImageFiltered or ColorFiltered when peaking/zebra are off, and renders cleanly when peaking is toggled on',
+      'Native live look always renders direct Texture without ImageFiltered or ColorFiltered even when peaking or zebra is enabled',
       (WidgetTester tester) async {
         var peaking = false;
         var zebra = false;
@@ -155,21 +156,18 @@ void main() {
         expect(find.byType(ImageFiltered), findsNothing);
         expect(find.byType(ColorFiltered), findsNothing);
 
-        // Toggling peaking on switches cleanly to shader/fallback overlay path
+        // Enabling peaking must still keep direct Texture without ImageFiltered/ColorFiltered
         setHostState(() {
           peaking = true;
         });
         await tester.pump();
         expect(find.byType(Texture), findsOneWidget);
-        expect(
-          find.byType(ImageFiltered).evaluate().isNotEmpty ||
-              find.byType(ColorFiltered).evaluate().isNotEmpty,
-          isTrue,
-        );
+        expect(find.byType(ImageFiltered), findsNothing);
+        expect(find.byType(ColorFiltered), findsNothing);
 
-        // Toggling peaking back off returns to direct Texture path
+        // Enabling zebra as well must still keep direct Texture
         setHostState(() {
-          peaking = false;
+          zebra = true;
         });
         await tester.pump();
         expect(find.byType(Texture), findsOneWidget);
@@ -546,5 +544,67 @@ void main() {
         }
       }
     });
+
+    test('FileStore remaps stale iOS container UUID paths to active FileStore directory', () async {
+      final bytes = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
+      final activePath = await FileStore.instance.writeBytes(
+        'photos/test_remap.jpg',
+        bytes,
+      );
+      addTearDown(() => FileStore.instance.deleteFile(activePath));
+
+      const stalePath =
+          '/var/mobile/Containers/Data/Application/OLD-UUID/Documents/kinetik_camera/photos/test_remap.jpg';
+      expect(await FileStore.instance.exists(stalePath), isTrue);
+      expect(await FileStore.instance.readBytes(stalePath), equals(bytes));
+      expect(FileStore.instance.imageProviderForPath(stalePath), isNotNull);
+    });
+
+    testWidgets(
+      'CameraScreen VIDEO mode label and Filters button do not overlap at 390x844 and 320x568',
+      (WidgetTester tester) async {
+        for (final size in const [Size(390, 844), Size(320, 568)]) {
+          SharedPreferences.setMockInitialValues({});
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+
+          final controller = KinetikCameraController();
+          try {
+            await tester.runAsync(() => controller.initialize());
+            await tester.pumpWidget(
+              MaterialApp(
+                home: CameraScreen(controller: controller),
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            final videoFinder = find.text('VIDEO');
+            final filtersFinder = find.byTooltip('Filters');
+            expect(videoFinder, findsOneWidget);
+            expect(filtersFinder, findsOneWidget);
+
+            final videoRect = tester.getRect(videoFinder);
+            final filtersRect = tester.getRect(filtersFinder);
+            expect(
+              videoRect.overlaps(filtersRect),
+              isFalse,
+              reason:
+                  'VIDEO ($videoRect) overlapped Filters ($filtersRect) at $size',
+            );
+            expect(
+              filtersRect.left,
+              greaterThan(videoRect.right),
+              reason:
+                  'Expected Filters ($filtersRect) to sit right of VIDEO ($videoRect) at $size',
+            );
+          } finally {
+            await tester.pumpWidget(const SizedBox());
+            await tester.pumpAndSettle();
+            controller.dispose();
+            tester.view.reset();
+          }
+        }
+      },
+    );
   });
 }

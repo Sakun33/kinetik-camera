@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import Flutter
 import Foundation
+import ImageIO
 import Metal
 import UIKit
 
@@ -33,17 +34,15 @@ final class ProCameraPlugin: NSObject,
     private let movieOutput = AVCaptureMovieFileOutput()
 
     private var latestPixelBuffer: CVPixelBuffer?
+    private var pendingFrameNotify: Bool = false
     private let bufferLock = NSLock()
 
     // Live Metal CoreImage LUT & color grading pipeline
     private lazy var ciContext: CIContext = {
         if let dev = MTLCreateSystemDefaultDevice() {
-            return CIContext(
-                mtlDevice: dev,
-                options: [.workingColorSpace: NSNull(), .cacheIntermediates: false]
-            )
+            return CIContext(mtlDevice: dev, options: [.cacheIntermediates: false])
         }
-        return CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+        return CIContext(options: [.cacheIntermediates: false])
     }()
     private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
@@ -113,6 +112,9 @@ final class ProCameraPlugin: NSObject,
     private var volumeObserver: NSKeyValueObservation?
     private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
 
+    // App lifecycle & capture session interruption observers
+    private var lifecycleObservers: [NSObjectProtocol] = []
+
     static func register(with registrar: FlutterPluginRegistrar) {
         let instance = ProCameraPlugin(registrar: registrar)
         let methodChannel = FlutterMethodChannel(
@@ -132,11 +134,85 @@ final class ProCameraPlugin: NSObject,
         self.audioPool = CameraAudioPool(registrar: registrar)
         super.init()
         setupVolumeObserver()
+        setupLifecycleObservers()
     }
 
     deinit {
+        removeLifecycleObservers()
         volumeObserver?.invalidate()
         audioMeterTimer?.invalidate()
+    }
+
+    private func setupLifecycleObservers() {
+        stateLock.lock()
+        let alreadyRegistered = !lifecycleObservers.isEmpty
+        stateLock.unlock()
+        if alreadyRegistered { return }
+
+        let center = NotificationCenter.default
+        let resumeHandler: (Notification) -> Void = { [weak self] _ in
+            guard let self = self else { return }
+            self.sessionQueue.async { [weak self] in
+                guard let self = self else { return }
+                if self.videoInput != nil && !self.session.isRunning {
+                    self.session.startRunning()
+                }
+            }
+        }
+
+        let newTokens: [NSObjectProtocol] = [
+            center.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: nil,
+                using: resumeHandler
+            ),
+            center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: nil,
+                using: resumeHandler
+            ),
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                self.sessionQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    if !self.movieOutput.isRecording && self.session.isRunning {
+                        self.session.stopRunning()
+                    }
+                }
+            },
+            center.addObserver(
+                forName: AVCaptureSession.interruptionEndedNotification,
+                object: session,
+                queue: nil,
+                using: resumeHandler
+            ),
+        ]
+
+        stateLock.lock()
+        if lifecycleObservers.isEmpty {
+            lifecycleObservers = newTokens
+        } else {
+            for token in newTokens {
+                center.removeObserver(token)
+            }
+        }
+        stateLock.unlock()
+    }
+
+    private func removeLifecycleObservers() {
+        stateLock.lock()
+        let tokens = lifecycleObservers
+        lifecycleObservers.removeAll()
+        stateLock.unlock()
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
     }
 
     private func setupVolumeObserver() {
@@ -192,8 +268,10 @@ final class ProCameraPlugin: NSObject,
             initializeCamera(requestedLensId: lensId, result: result)
 
         case "dispose":
+            removeLifecycleObservers()
             bufferLock.lock()
             latestPixelBuffer = nil
+            pendingFrameNotify = false
             bufferLock.unlock()
             audioPool.setRecordingActive(false)
             sessionQueue.async { [weak self] in
@@ -380,6 +458,9 @@ final class ProCameraPlugin: NSObject,
             stateLock.unlock()
             result(nil)
 
+        case "gradeStillImage":
+            handleGradeStillImage(args: args, result: result)
+
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -388,6 +469,7 @@ final class ProCameraPlugin: NSObject,
     // MARK: - Camera Setup & Lens Discovery
 
     private func initializeCamera(requestedLensId: String?, result: @escaping FlutterResult) {
+        setupLifecycleObservers()
         let auth = AVCaptureDevice.authorizationStatus(for: .video)
         if auth == .denied || auth == .restricted {
             DispatchQueue.main.async {
@@ -867,6 +949,216 @@ final class ProCameraPlugin: NSObject,
         return outBuffer
     }
 
+    private func applyLookFilters(
+        to image: CIImage,
+        bounds: CGRect,
+        look: LiveLookParams,
+        cubeData: Data?,
+        vignetteRadius: Double,
+        applyHighlightShadow: Bool
+    ) -> CIImage {
+        var currentImage = image
+
+        let expectedCubeBytes = look.lutSize * look.lutSize * look.lutSize * 4 * MemoryLayout<Float>.size
+        if look.lutKey != "zero",
+           look.intensity > 0.001,
+           look.lutSize >= 2,
+           let cube = cubeData,
+           cube.count == expectedCubeBytes,
+           let cubeFilter = CIFilter(name: "CIColorCubeWithColorSpace") {
+            cubeFilter.setValue(currentImage, forKey: kCIInputImageKey)
+            cubeFilter.setValue(look.lutSize, forKey: "inputCubeDimension")
+            cubeFilter.setValue(cube, forKey: "inputCubeData")
+            cubeFilter.setValue(srgbColorSpace, forKey: "inputColorSpace")
+            if let lutted = cubeFilter.outputImage?.cropped(to: bounds) {
+                if look.intensity < 0.999,
+                   let dissolve = CIFilter(name: "CIDissolveTransition") {
+                    dissolve.setValue(currentImage, forKey: kCIInputImageKey)
+                    dissolve.setValue(lutted, forKey: kCIInputTargetImageKey)
+                    dissolve.setValue(look.intensity, forKey: kCIInputTimeKey)
+                    if let blended = dissolve.outputImage?.cropped(to: bounds) {
+                        currentImage = blended
+                    } else {
+                        currentImage = lutted
+                    }
+                } else {
+                    currentImage = lutted
+                }
+            }
+        }
+
+        if abs(look.contrast - 1.0) > 0.002 || abs(look.saturation - 1.0) > 0.002,
+           let colorControls = CIFilter(name: "CIColorControls") {
+            colorControls.setValue(currentImage, forKey: kCIInputImageKey)
+            colorControls.setValue(look.contrast, forKey: kCIInputContrastKey)
+            colorControls.setValue(look.saturation, forKey: kCIInputSaturationKey)
+            if let out = colorControls.outputImage?.cropped(to: bounds) {
+                currentImage = out
+            }
+        }
+
+        if abs(look.temperature) > 0.002 || abs(look.tint) > 0.002,
+           let tempTint = CIFilter(name: "CITemperatureAndTint") {
+            tempTint.setValue(currentImage, forKey: kCIInputImageKey)
+            tempTint.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+            tempTint.setValue(
+                CIVector(x: 6500 - CGFloat(look.temperature) * 2200, y: CGFloat(look.tint) * 80),
+                forKey: "inputTargetNeutral"
+            )
+            if let out = tempTint.outputImage?.cropped(to: bounds) {
+                currentImage = out
+            }
+        }
+
+        if applyHighlightShadow,
+           abs(look.highlights) > 0.002 || abs(look.shadows) > 0.002,
+           let hsAdjust = CIFilter(name: "CIHighlightShadowAdjust") {
+            let highlightAmount = min(1.0, max(0.2, 1.0 + look.highlights * 0.75))
+            let shadowAmount = look.shadows * 0.6
+            hsAdjust.setValue(currentImage, forKey: kCIInputImageKey)
+            hsAdjust.setValue(highlightAmount, forKey: "inputHighlightAmount")
+            hsAdjust.setValue(shadowAmount, forKey: "inputShadowAmount")
+            if let out = hsAdjust.outputImage?.cropped(to: bounds) {
+                currentImage = out
+            }
+        }
+
+        if look.vignette > 0.002,
+           let vignetteFilter = CIFilter(name: "CIVignette") {
+            vignetteFilter.setValue(currentImage, forKey: kCIInputImageKey)
+            vignetteFilter.setValue(look.vignette * 1.4, forKey: kCIInputIntensityKey)
+            vignetteFilter.setValue(vignetteRadius, forKey: kCIInputRadiusKey)
+            if let out = vignetteFilter.outputImage?.cropped(to: bounds) {
+                currentImage = out
+            }
+        }
+
+        return currentImage
+    }
+
+    private func handleGradeStillImage(args: [String: Any]?, result: @escaping FlutterResult) {
+        guard let sourcePath = args?["sourcePath"] as? String,
+              let targetPath = args?["targetPath"] as? String,
+              !sourcePath.isEmpty,
+              !targetPath.isEmpty else {
+            result(nil)
+            return
+        }
+
+        let lutKey = (args?["lutKey"] as? String) ?? "zero"
+        let rawLutSize = (args?["lutSize"] as? Int) ?? (args?["lutSize"] as? NSNumber)?.intValue ?? 33
+        let lutSize = max(2, rawLutSize)
+        let intensity = (args?["intensity"] as? Double) ?? (args?["intensity"] as? NSNumber)?.doubleValue ?? 0.0
+        let contrast = (args?["contrast"] as? Double) ?? (args?["contrast"] as? NSNumber)?.doubleValue ?? 1.0
+        let saturation = (args?["saturation"] as? Double) ?? (args?["saturation"] as? NSNumber)?.doubleValue ?? 1.0
+        let temperature = (args?["temperature"] as? Double) ?? (args?["temperature"] as? NSNumber)?.doubleValue ?? 0.0
+        let tint = (args?["tint"] as? Double) ?? (args?["tint"] as? NSNumber)?.doubleValue ?? 0.0
+        let vignette = (args?["vignette"] as? Double) ?? (args?["vignette"] as? NSNumber)?.doubleValue ?? 0.0
+        let highlights = (args?["highlights"] as? Double) ?? (args?["highlights"] as? NSNumber)?.doubleValue ?? 0.0
+        let shadows = (args?["shadows"] as? Double) ?? (args?["shadows"] as? NSNumber)?.doubleValue ?? 0.0
+        let exposure = (args?["exposure"] as? Double) ?? (args?["exposure"] as? NSNumber)?.doubleValue ?? 0.0
+
+        let expectedBytes = lutSize * lutSize * lutSize * 4 * MemoryLayout<Float>.size
+        var uploadedCube: Data?
+        if let typed = args?["lutRgba"] as? FlutterStandardTypedData,
+           typed.data.count == expectedBytes {
+            uploadedCube = typed.data
+        }
+
+        lookLock.lock()
+        if let cube = uploadedCube {
+            lutCubeCache[lutKey] = cube
+        }
+        let cubeData = uploadedCube ?? lutCubeCache[lutKey]
+        lookLock.unlock()
+
+        if lutKey != "zero" && intensity > 0.001 {
+            guard let cube = cubeData, cube.count == expectedBytes else {
+                result(nil)
+                return
+            }
+        }
+
+        let look = LiveLookParams(
+            lutKey: lutKey,
+            lutSize: lutSize,
+            intensity: intensity,
+            contrast: contrast,
+            saturation: saturation,
+            temperature: temperature,
+            tint: tint,
+            vignette: vignette,
+            highlights: highlights,
+            shadows: shadows
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else {
+                DispatchQueue.main.async { result(nil) }
+                return
+            }
+
+            let sourceUrl = URL(fileURLWithPath: sourcePath)
+            let targetUrl = URL(fileURLWithPath: targetPath)
+            guard let baseImage = CIImage(contentsOf: sourceUrl, options: [.applyOrientationProperty: true]),
+                  !baseImage.extent.isEmpty else {
+                DispatchQueue.main.async { result(nil) }
+                return
+            }
+
+            let baseExtent = baseImage.extent
+            var currentImage = baseImage
+
+            if abs(exposure) > 0.002,
+               let exposureFilter = CIFilter(name: "CIExposureAdjust") {
+                exposureFilter.setValue(currentImage, forKey: kCIInputImageKey)
+                exposureFilter.setValue(exposure, forKey: kCIInputEVKey)
+                if let out = exposureFilter.outputImage?.cropped(to: baseExtent) {
+                    currentImage = out
+                }
+            }
+
+            currentImage = self.applyLookFilters(
+                to: currentImage,
+                bounds: baseExtent,
+                look: look,
+                cubeData: cubeData,
+                vignetteRadius: 2.0,
+                applyHighlightShadow: true
+            ).cropped(to: baseExtent)
+
+            guard !currentImage.extent.isEmpty else {
+                DispatchQueue.main.async { result(nil) }
+                return
+            }
+
+            do {
+                try FileManager.default.createDirectory(
+                    at: targetUrl.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try self.ciContext.writeJPEGRepresentation(
+                    of: currentImage,
+                    to: targetUrl,
+                    colorSpace: self.srgbColorSpace,
+                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.92]
+                )
+                let width = Int(baseExtent.width.rounded())
+                let height = Int(baseExtent.height.rounded())
+                DispatchQueue.main.async {
+                    result([
+                        "width": width,
+                        "height": height,
+                    ])
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    result(nil)
+                }
+            }
+        }
+    }
+
     private func renderLiveLookIfPossible(_ pb: CVPixelBuffer) -> CVPixelBuffer {
         let inW = CVPixelBufferGetWidth(pb)
         let inH = CVPixelBufferGetHeight(pb)
@@ -885,8 +1177,7 @@ final class ProCameraPlugin: NSObject,
         let targetRect = CGRect(x: 0, y: 0, width: outW, height: outH)
         let scaleX = CGFloat(outW) / CGFloat(inW)
         let scaleY = CGFloat(outH) / CGFloat(inH)
-        var currentImage = CIImage(cvPixelBuffer: pb)
-            .clampedToExtent()
+        let scaledImage = CIImage(cvPixelBuffer: pb)
             .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
             .cropped(to: targetRect)
 
@@ -895,77 +1186,14 @@ final class ProCameraPlugin: NSObject,
         let cubeData = lutCubeCache[look.lutKey]
         lookLock.unlock()
 
-        let expectedCubeBytes = look.lutSize * look.lutSize * look.lutSize * 4 * MemoryLayout<Float>.size
-        if look.lutKey != "zero",
-           look.intensity > 0.001,
-           look.lutSize >= 2,
-           let cube = cubeData,
-           cube.count == expectedCubeBytes,
-           let cubeFilter = CIFilter(name: "CIColorCube") {
-            cubeFilter.setValue(currentImage, forKey: kCIInputImageKey)
-            cubeFilter.setValue(look.lutSize, forKey: "inputCubeDimension")
-            cubeFilter.setValue(cube, forKey: "inputCubeData")
-            if let lutted = cubeFilter.outputImage?.cropped(to: targetRect) {
-                if look.intensity < 0.999,
-                   let dissolve = CIFilter(name: "CIDissolveTransition") {
-                    dissolve.setValue(currentImage, forKey: kCIInputImageKey)
-                    dissolve.setValue(lutted, forKey: kCIInputTargetImageKey)
-                    dissolve.setValue(look.intensity, forKey: kCIInputTimeKey)
-                    if let blended = dissolve.outputImage?.cropped(to: targetRect) {
-                        currentImage = blended
-                    } else {
-                        currentImage = lutted
-                    }
-                } else {
-                    currentImage = lutted
-                }
-            }
-        }
-
-        if abs(look.contrast - 1.0) > 0.002 || abs(look.saturation - 1.0) > 0.002,
-           let colorControls = CIFilter(name: "CIColorControls") {
-            colorControls.setValue(currentImage, forKey: kCIInputImageKey)
-            colorControls.setValue(look.contrast, forKey: kCIInputContrastKey)
-            colorControls.setValue(look.saturation, forKey: kCIInputSaturationKey)
-            if let out = colorControls.outputImage?.cropped(to: targetRect) {
-                currentImage = out
-            }
-        }
-
-        if abs(look.temperature) > 0.002 || abs(look.tint) > 0.002,
-           let tempTint = CIFilter(name: "CITemperatureAndTint") {
-            tempTint.setValue(currentImage, forKey: kCIInputImageKey)
-            tempTint.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
-            tempTint.setValue(
-                CIVector(x: 6500 - CGFloat(look.temperature) * 2200, y: CGFloat(look.tint) * 80),
-                forKey: "inputTargetNeutral"
-            )
-            if let out = tempTint.outputImage?.cropped(to: targetRect) {
-                currentImage = out
-            }
-        }
-
-        if abs(look.highlights) > 0.002 || abs(look.shadows) > 0.002,
-           let hsAdjust = CIFilter(name: "CIHighlightShadowAdjust") {
-            let highlightAmount = min(1.0, max(0.2, 1.0 + look.highlights * 0.75))
-            let shadowAmount = look.shadows * 0.6
-            hsAdjust.setValue(currentImage, forKey: kCIInputImageKey)
-            hsAdjust.setValue(highlightAmount, forKey: "inputHighlightAmount")
-            hsAdjust.setValue(shadowAmount, forKey: "inputShadowAmount")
-            if let out = hsAdjust.outputImage?.cropped(to: targetRect) {
-                currentImage = out
-            }
-        }
-
-        if look.vignette > 0.002,
-           let vignetteFilter = CIFilter(name: "CIVignette") {
-            vignetteFilter.setValue(currentImage, forKey: kCIInputImageKey)
-            vignetteFilter.setValue(look.vignette * 1.4, forKey: kCIInputIntensityKey)
-            vignetteFilter.setValue(1.5, forKey: kCIInputRadiusKey)
-            if let out = vignetteFilter.outputImage?.cropped(to: targetRect) {
-                currentImage = out
-            }
-        }
+        let currentImage = applyLookFilters(
+            to: scaledImage,
+            bounds: targetRect,
+            look: look,
+            cubeData: cubeData,
+            vignetteRadius: 1.5,
+            applyHighlightShadow: false
+        )
 
         guard !currentImage.extent.isEmpty else {
             return pb
@@ -983,17 +1211,33 @@ final class ProCameraPlugin: NSObject,
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let finalBuffer = renderLiveLookIfPossible(pb)
 
-        bufferLock.lock()
-        latestPixelBuffer = finalBuffer
-        bufferLock.unlock()
-
         stateLock.lock()
         let tid = textureId
         let shouldEmitTelemetry = telemetryEnabled
         stateLock.unlock()
 
-        if tid >= 0 {
-            textureRegistry.textureFrameAvailable(tid)
+        bufferLock.lock()
+        latestPixelBuffer = finalBuffer
+        let shouldScheduleNotify = (tid >= 0) && !pendingFrameNotify
+        if shouldScheduleNotify {
+            pendingFrameNotify = true
+        }
+        bufferLock.unlock()
+
+        if shouldScheduleNotify {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.bufferLock.lock()
+                self.pendingFrameNotify = false
+                self.bufferLock.unlock()
+
+                self.stateLock.lock()
+                let currentTid = self.textureId
+                self.stateLock.unlock()
+                if currentTid >= 0 {
+                    self.textureRegistry.textureFrameAvailable(currentTid)
+                }
+            }
         }
 
         frameCounter += 1

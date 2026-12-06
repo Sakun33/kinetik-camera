@@ -240,6 +240,7 @@ class KinetikCameraController extends ChangeNotifier {
 
   Future<void> _initializeInternal() async {
     try {
+      await FileStore.instance.getAppDirPath();
       await _loadPersistedState();
       if (_disposed) return;
 
@@ -1127,10 +1128,10 @@ class KinetikCameraController extends ChangeNotifier {
       final style = activeStyle;
       final lens = activeLens;
       final recipe = _buildCaptureRecipe(style, lens);
-      final lut = await LutTextureCache.instance.getLut(style);
       final offsets = isBurstShot ? const [0.0] : _state.bracketMode.evOffsets;
 
-      final List<Uint8List> sourceJpegs = [];
+      final List<String> nativeSourcePaths = [];
+      final List<Uint8List> syntheticSourceJpegs = [];
       final List<String?> rawDngPaths = [];
       int metaIso = _state.exposureMode == ExposureMode.auto ? _state.liveIso : _state.iso;
       int metaShutterNs =
@@ -1150,9 +1151,9 @@ class KinetikCameraController extends ChangeNotifier {
           metaKelvin = nativeResult.kelvin;
           metaAperture = nativeResult.aperture;
           for (var i = 0; i < nativeResult.paths.length; i++) {
-            final bytes = await FileStore.instance.readBytes(nativeResult.paths[i]);
-            if (bytes != null) {
-              sourceJpegs.add(bytes);
+            final path = nativeResult.paths[i];
+            if (await FileStore.instance.exists(path)) {
+              nativeSourcePaths.add(path);
               rawDngPaths.add(
                 i < nativeResult.rawPaths.length ? nativeResult.rawPaths[i] : null,
               );
@@ -1161,7 +1162,7 @@ class KinetikCameraController extends ChangeNotifier {
         }
       }
 
-      if (sourceJpegs.isEmpty) {
+      if (nativeSourcePaths.isEmpty) {
         final captureW = _settings.maxResolution ? 960 : 720;
         final captureH = _settings.maxResolution ? 1280 : 960;
         for (final evOffset in offsets) {
@@ -1177,42 +1178,111 @@ class KinetikCameraController extends ChangeNotifier {
               macroEnabled: _state.macroEnabled,
             ),
           );
-          sourceJpegs.add(jpeg);
+          syntheticSourceJpegs.add(jpeg);
           rawDngPaths.add(null);
         }
       }
 
       PhotoEntry? lastSavedEntry;
+      CubeLut? cachedLut;
+      final totalShots = nativeSourcePaths.isNotEmpty
+          ? nativeSourcePaths.length
+          : syntheticSourceJpegs.length;
 
-      for (var i = 0; i < sourceJpegs.length; i++) {
+      for (var i = 0; i < totalShots; i++) {
         if (_disposed) return;
-        final rawBytes = sourceJpegs[i];
-        final processed = await PhotoProcessor.processAsync(
-          PhotoProcessRequest(
-            sourceBytes: rawBytes,
-            recipe: recipe,
-            lutSize: lut.size,
-            lutData: lut.data,
-            embedExifRecipe: _settings.embedExifRecipe,
-          ),
-        );
 
         final now = DateTime.now();
         final id = 'photo_${now.microsecondsSinceEpoch}_$i';
-        final origPath = await FileStore.instance.writeBytes('photos/${id}_orig.jpg', rawBytes);
-        final renderedPath =
-            await FileStore.instance.writeBytes('photos/${id}_edit.jpg', processed.jpegBytes);
+        late final String origPath;
+        late final String renderedPath;
+        late final int outWidth;
+        late final int outHeight;
+        var gradedNatively = false;
+
+        if (nativeSourcePaths.isNotEmpty) {
+          origPath = await FileStore.instance.persistFileFromPath(
+            nativeSourcePaths[i],
+            'photos/${id}_orig.jpg',
+          );
+          final appDir = await FileStore.instance.getAppDirPath();
+          final targetPath = '$appDir/photos/${id}_edit.jpg';
+          if (!origPath.startsWith('mem://') && !targetPath.startsWith('mem://')) {
+            final lutKey = _lutKeyForStyle(style);
+            Uint8List? lutRgbaBytes;
+            if (lutKey != 'zero' && !_uploadedNativeLutKeys.contains(lutKey)) {
+              try {
+                final floatList = await LutTextureCache.instance.getCubeRgbaFloat32(style);
+                lutRgbaBytes = floatList.buffer.asUint8List(
+                  floatList.offsetInBytes,
+                  floatList.lengthInBytes,
+                );
+              } catch (_) {}
+            }
+            final intensity = _state.styleIntensity.clamp(0.0, 1.0);
+            final graded = await _platform.gradeStillImage(
+              sourcePath: origPath,
+              targetPath: targetPath,
+              lutKey: lutKey,
+              lutSize: 33,
+              lutRgbaBytes: lutRgbaBytes,
+              intensity: intensity,
+              contrast: recipe.contrast,
+              saturation: recipe.saturation,
+              temperature: recipe.temperature,
+              tint: recipe.tint,
+              vignette: recipe.vignette * intensity,
+              highlights: recipe.highlights,
+              shadows: recipe.shadows,
+              exposure: recipe.exposure,
+            );
+            if (graded != null && await FileStore.instance.exists(targetPath)) {
+              if (lutKey != 'zero' && lutRgbaBytes != null) {
+                _uploadedNativeLutKeys.add(lutKey);
+              }
+              renderedPath = targetPath;
+              outWidth = graded['width']!;
+              outHeight = graded['height']!;
+              gradedNatively = true;
+            }
+          }
+        }
+
+        if (!gradedNatively) {
+          Uint8List? rawBytes;
+          if (nativeSourcePaths.isNotEmpty) {
+            rawBytes = await FileStore.instance.readBytes(origPath);
+            if (rawBytes == null) continue;
+          } else {
+            rawBytes = syntheticSourceJpegs[i];
+            origPath = await FileStore.instance.writeBytes('photos/${id}_orig.jpg', rawBytes);
+          }
+
+          cachedLut ??= await LutTextureCache.instance.getLut(style);
+          final processed = await PhotoProcessor.processAsync(
+            PhotoProcessRequest(
+              sourceBytes: rawBytes,
+              recipe: recipe,
+              lutSize: cachedLut.size,
+              lutData: cachedLut.data,
+              embedExifRecipe: _settings.embedExifRecipe,
+            ),
+          );
+          renderedPath = await FileStore.instance.writeBytes(
+            'photos/${id}_edit.jpg',
+            processed.jpegBytes,
+          );
+          outWidth = processed.width;
+          outHeight = processed.height;
+        }
 
         String? savedDngPath;
         final nativeDng = rawDngPaths[i];
         if (nativeDng != null && nativeDng.isNotEmpty) {
-          final dngBytes = await FileStore.instance.readBytes(nativeDng);
-          if (dngBytes != null) {
-            savedDngPath =
-                await FileStore.instance.writeBytes('photos/${id}_raw.dng', dngBytes);
-          } else {
-            savedDngPath = nativeDng;
-          }
+          savedDngPath = await FileStore.instance.persistFileFromPath(
+            nativeDng,
+            'photos/${id}_raw.dng',
+          );
         }
 
         if (_settings.saveToAlbum &&
@@ -1229,8 +1299,8 @@ class KinetikCameraController extends ChangeNotifier {
           rawDngPath: savedDngPath,
           capturedAt: now,
           lensLabel: lens.label,
-          width: processed.width,
-          height: processed.height,
+          width: outWidth,
+          height: outHeight,
           iso: metaIso,
           shutterDisplay: _formatShutter(metaShutterNs),
           kelvin: metaKelvin,

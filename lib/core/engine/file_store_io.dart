@@ -29,6 +29,37 @@ class _IoFileStore implements FileStore {
     return _cachedDirPath!;
   }
 
+  String? _relativeSubpath(String path) {
+    const marker = '/kinetik_camera/';
+    final idx = path.indexOf(marker);
+    if (idx >= 0) {
+      final rel = path.substring(idx + marker.length);
+      if (rel.isNotEmpty) return rel;
+    }
+    if (!path.startsWith('/') && !path.contains(':\\')) {
+      return path;
+    }
+    return null;
+  }
+
+  String _remapPathSync(String path) {
+    if (path.isEmpty || path.startsWith('mem://')) return path;
+    if (File(path).existsSync()) return path;
+    final root = _cachedDirPath;
+    if (root == null) return path;
+    final rel = _relativeSubpath(path);
+    return rel != null ? '$root/$rel' : path;
+  }
+
+  Future<String> _remapPath(String path) async {
+    if (path.isEmpty || path.startsWith('mem://')) return path;
+    if (File(path).existsSync()) return path;
+    final rel = _relativeSubpath(path);
+    if (rel == null) return path;
+    final root = await getAppDirPath();
+    return '$root/$rel';
+  }
+
   Future<String> _resolve(String path) async {
     if (path.startsWith('/') || path.contains(':\\')) {
       final parent = File(path).parent;
@@ -67,11 +98,13 @@ class _IoFileStore implements FileStore {
   @override
   Future<Uint8List?> readBytes(String path) async {
     if (_memCache.containsKey(path)) return _memCache[path];
-    if (path.startsWith('mem://')) return null;
-    final file = File(path);
+    if (path.isEmpty || path.startsWith('mem://')) return null;
+    final resolved = await _remapPath(path);
+    if (_memCache.containsKey(resolved)) return _memCache[resolved];
+    final file = File(resolved);
     if (!await file.exists()) return null;
     final bytes = await file.readAsBytes();
-    _memCache[path] = bytes;
+    _memCache[resolved] = bytes;
     return bytes;
   }
 
@@ -84,7 +117,9 @@ class _IoFileStore implements FileStore {
 
   @override
   Future<String?> readText(String path) async {
-    final file = File(path);
+    if (path.isEmpty || path.startsWith('mem://')) return null;
+    final resolved = await _remapPath(path);
+    final file = File(resolved);
     if (!await file.exists()) return null;
     return file.readAsString();
   }
@@ -92,8 +127,10 @@ class _IoFileStore implements FileStore {
   @override
   Future<void> deleteFile(String path) async {
     _memCache.remove(path);
-    if (path.startsWith('mem://')) return;
-    final file = File(path);
+    if (path.isEmpty || path.startsWith('mem://')) return;
+    final resolved = await _remapPath(path);
+    _memCache.remove(resolved);
+    final file = File(resolved);
     if (await file.exists()) {
       await file.delete();
     }
@@ -102,14 +139,17 @@ class _IoFileStore implements FileStore {
   @override
   Future<bool> exists(String path) async {
     if (_memCache.containsKey(path)) return true;
-    if (path.startsWith('mem://')) return false;
-    return File(path).exists();
+    if (path.isEmpty || path.startsWith('mem://')) return false;
+    final resolved = await _remapPath(path);
+    if (_memCache.containsKey(resolved)) return true;
+    return File(resolved).exists();
   }
 
   @override
   Future<String> persistFileFromPath(String sourcePath, String targetRelativePath) async {
     if (sourcePath.isEmpty || sourcePath.startsWith('mem://')) return sourcePath;
-    final src = File(sourcePath);
+    final resolvedSrc = await _remapPath(sourcePath);
+    final src = File(resolvedSrc);
     if (!await src.exists()) return sourcePath;
     final destPath = await _resolve(targetRelativePath);
     if (src.path == destPath) return destPath;
@@ -120,7 +160,7 @@ class _IoFileStore implements FileStore {
       } catch (_) {}
       return destPath;
     } catch (_) {
-      return sourcePath;
+      return resolvedSrc;
     }
   }
 
@@ -128,8 +168,11 @@ class _IoFileStore implements FileStore {
   ImageProvider? imageProviderForPath(String path) {
     final cached = _memCache[path];
     if (cached != null) return MemoryImage(cached);
-    if (path.startsWith('mem://')) return null;
-    final file = File(path);
+    if (path.isEmpty || path.startsWith('mem://')) return null;
+    final resolved = _remapPathSync(path);
+    final cachedResolved = _memCache[resolved];
+    if (cachedResolved != null) return MemoryImage(cachedResolved);
+    final file = File(resolved);
     if (!file.existsSync()) return null;
     return FileImage(file);
   }

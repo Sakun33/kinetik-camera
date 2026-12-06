@@ -10,6 +10,7 @@ class StorageService {
   static final StorageService instance = StorageService._();
 
   static const _keySettings = 'kinetik_settings_v1';
+  static const _keyEasyDefaultsMigrated = 'kinetik_easy_defaults_v2';
   static const _keyStyles = 'kinetik_styles_v1';
   static const _keyCustomColorways = 'kinetik_colorways_v1';
   static const _keyFilmRoll = 'kinetik_film_roll_v1';
@@ -20,9 +21,27 @@ class StorageService {
   Future<CameraSettings> loadSettings() async {
     final prefs = await _getPrefs();
     final raw = prefs.getString(_keySettings);
-    if (raw == null || raw.isEmpty) return const CameraSettings();
+    if (raw == null || raw.isEmpty) {
+      if (prefs.getBool(_keyEasyDefaultsMigrated) != true) {
+        await prefs.setBool(_keyEasyDefaultsMigrated, true);
+      }
+      return const CameraSettings();
+    }
     try {
-      return CameraSettings.fromJsonString(raw);
+      var settings = CameraSettings.fromJsonString(raw);
+      if (prefs.getBool(_keyEasyDefaultsMigrated) != true) {
+        settings = settings.copyWith(
+          proModeEnabled: false,
+          showFiltersStrip: true,
+          gridType: GridOverlayType.none,
+          showHorizonLevel: false,
+          focusPeakingEnabled: false,
+          showHistogram: false,
+        );
+        await prefs.setString(_keySettings, settings.toJsonString());
+        await prefs.setBool(_keyEasyDefaultsMigrated, true);
+      }
+      return settings;
     } catch (_) {
       return const CameraSettings();
     }
@@ -31,6 +50,9 @@ class StorageService {
   Future<void> saveSettings(CameraSettings settings) async {
     final prefs = await _getPrefs();
     await prefs.setString(_keySettings, settings.toJsonString());
+    if (prefs.getBool(_keyEasyDefaultsMigrated) != true) {
+      await prefs.setBool(_keyEasyDefaultsMigrated, true);
+    }
   }
 
   Future<List<FilmStyle>> loadStyles() async {

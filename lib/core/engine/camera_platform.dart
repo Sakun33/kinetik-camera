@@ -425,4 +425,43 @@ class CameraPlatform {
   Future<void> setTelemetryEnabled(bool enabled) async {
     await _invoke<void>('setTelemetryEnabled', {'enabled': enabled});
   }
+
+  Future<Map<String, int>?> gradeStillImage({
+    required String sourcePath,
+    required String targetPath,
+    required String lutKey,
+    required int lutSize,
+    Uint8List? lutRgbaBytes,
+    required double intensity,
+    required double contrast,
+    required double saturation,
+    required double temperature,
+    required double tint,
+    required double vignette,
+    required double highlights,
+    required double shadows,
+    required double exposure,
+  }) async {
+    final res = await _invoke<Map<dynamic, dynamic>>('gradeStillImage', <String, dynamic>{
+      'sourcePath': sourcePath,
+      'targetPath': targetPath,
+      'lutKey': lutKey,
+      'lutSize': lutSize,
+      'lutRgba': ?lutRgbaBytes,
+      'intensity': intensity,
+      'contrast': contrast,
+      'saturation': saturation,
+      'temperature': temperature,
+      'tint': tint,
+      'vignette': vignette,
+      'highlights': highlights,
+      'shadows': shadows,
+      'exposure': exposure,
+    });
+    if (res == null) return null;
+    final w = (res['width'] as num?)?.toInt();
+    final h = (res['height'] as num?)?.toInt();
+    if (w == null || h == null || w <= 0 || h <= 0) return null;
+    return <String, int>{'width': w, 'height': h};
+  }
 }

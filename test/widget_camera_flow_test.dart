@@ -510,11 +510,8 @@ void main() {
       await tester.pump();
 
       expect(find.byType(Texture), findsOneWidget);
-      expect(
-        find.byType(ImageFiltered).evaluate().isNotEmpty ||
-            find.byType(ColorFiltered).evaluate().isNotEmpty,
-        isTrue,
-      );
+      expect(find.byType(ImageFiltered), findsNothing);
+      expect(find.byType(ColorFiltered), findsNothing);
       expect(capturedErrors, isEmpty);
     },
   );
